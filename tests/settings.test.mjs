@@ -190,18 +190,3 @@ test('mode switch to Single is one atomic save, not mode then pin', () => {
   assert.ok(modeBlock, 'mode ButtonGroup onChanged exists');
   assert.doesNotMatch(modeBlock[0], /pinCurrent\(\)/);
 });
-
-const isVideoPath = qmlFunction('Background.qml', 'isVideoPath');
-
-test('detects video wallpapers by extension', () => {
-  for (const ext of ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi']) {
-    assert.equal(isVideoPath('/wallpapers/clip.' + ext), true);
-    assert.equal(isVideoPath('/wallpapers/CLIP.' + ext.toUpperCase()), true);
-  }
-  for (const p of ['/wallpapers/still.jpg', '/wallpapers/anim.gif', '/wallpapers/still.png', '/wallpapers/still.webp', '', null, undefined]) {
-    assert.equal(isVideoPath(p), false);
-  }
-  // A video extension that is not at the end of the path is not a video.
-  assert.equal(isVideoPath('/wallpapers/mp4/still.jpg'), false);
-  assert.equal(isVideoPath('/wallpapers/clip.mp4.bak'), false);
-});

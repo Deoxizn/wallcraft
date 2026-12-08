@@ -1,8 +1,6 @@
 import Quickshell
-import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
-import QtMultimedia
 import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
@@ -164,10 +162,6 @@ Item {
   // while auto stays off.
   readonly property bool shuffleOnWake: setting("shuffleOnWake", false) === true
   readonly property bool autoTheme: setting("autoTheme", false) === true
-  // Pause video/GIF playback on a monitor while a window is fullscreen on
-  // it, so the shell is not decoding behind a window nobody can see.
-  // Off keeps everything playing. Same default as Motion Wallpaper.
-  readonly property bool pauseOnFullscreen: setting("pauseOnFullscreen", true) === true
   readonly property string primaryDisplay: String(setting("primaryDisplay", "")).trim()
   readonly property string themeMode: String(setting("themeMode", "dark")) === "light" ? "light" : "dark"
 
@@ -256,14 +250,6 @@ Item {
 
   function imageUrl(path) {
     return Util.fileUrl(path)
-  }
-
-  // Video extensions, the same list OWE uses. A video in the pool is dealt
-  // like any other entry: the deal logic already avoids handing the same
-  // path to two displays in one shuffle, so two monitors never get the
-  // same clip at once.
-  function isVideoPath(path) {
-    return /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(String(path || ""))
   }
 
   function screenNames() {
@@ -363,8 +349,7 @@ Item {
       "find -L " + Util.shellQuote(poolKeyFolder(key)) +
       (poolKeyRecursive(key) ? "" : " -maxdepth 1") +
       " -type f \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif'" +
-      " -o -iname '*.bmp' -o -iname '*.webp' -o -iname '*.mp4' -o -iname '*.m4v'" +
-      " -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' \\) 2>/dev/null"]
+      " -o -iname '*.bmp' -o -iname '*.webp' \\) 2>/dev/null"]
     scanProc.running = true
   }
 
@@ -716,9 +701,6 @@ Item {
   function runThemeGeneration(force) {
     var image = pendingThemeImage || currentPrimaryImage()
     if (!image) return
-    // matugen reads a still image: it cannot sample a video. Leave the
-    // previous palette in place rather than failing the generator run.
-    if (isVideoPath(image)) return
     if (!force && image === themedFrom) return
     // matugen plus the theme hooks take about a second. Re-arming instead of
     // queueing means a burst of shuffles ends in one run against the latest
@@ -768,82 +750,6 @@ Item {
     repeat: false
     onTriggered: root.shuffle(false)
   }
-
-  // ------------------------------------------------------- fullscreen watch
-  //
-  // Pause video/GIF playback on a monitor while a window is fullscreen on
-  // it, so the shell is not decoding behind a window nobody can see.
-  // Same shape as Motion Wallpaper: Quickshell.Hyprland.rawEvent tells us
-  // WHEN to re-check, hyprctl gives per-monitor ground truth (which
-  // monitor's visible workspace has a fullscreen window).
-  property var fullscreenMonitors: ({})   // { "DP-4": true, ... }
-
-  readonly property string fsScript:
-    "import json,subprocess\n" +
-    "def q(c):\n" +
-    "    return json.loads(subprocess.check_output(['hyprctl','-j',c]))\n" +
-    "try:\n" +
-    "    mons=q('monitors'); wss=q('workspaces')\n" +
-    "    fs={w.get('id'): bool(w.get('hasfullscreen')) for w in wss}\n" +
-    "    for m in mons:\n" +
-    "        aw=m.get('activeWorkspace') or {}\n" +
-    "        if fs.get(aw.get('id')):\n" +
-    "            print(m.get('name'))\n" +
-    "except Exception:\n" +
-    "    pass\n"
-
-  function refreshFullscreen() {
-    if (fsProc.running) { fsDebounce.restart(); return }
-    fsProc.running = true
-  }
-
-  Process {
-    id: fsProc
-    command: ["python3", "-c", root.fsScript]
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var set = ({})
-        var lines = String(text || "").split("\n")
-        for (var i = 0; i < lines.length; i++) {
-          var n = lines[i].trim()
-          if (n) set[n] = true
-        }
-        root.fullscreenMonitors = set
-      }
-    }
-  }
-
-  Timer {
-    id: fsDebounce
-    interval: 120
-    repeat: false
-    onTriggered: root.refreshFullscreen()
-  }
-
-  Connections {
-    target: Hyprland
-    function onRawEvent(event) {
-      switch (event.name) {
-        case "fullscreen":
-        case "fullscreenv2":
-        case "activewindow":
-        case "activewindowv2":
-        case "openwindow":
-        case "closewindow":
-        case "movewindowv2":
-        case "changefloatingmode":
-        case "workspace":
-        case "workspacev2":
-        case "focusedmon":
-        case "focusedmonv2":
-          fsDebounce.restart()
-          break
-      }
-    }
-  }
-
-  // Initial fullscreen probe once things settle.
-  Timer { interval: 400; running: true; repeat: false; onTriggered: root.refreshFullscreen() }
 
   // Turning the toggle on, or changing what the palette is derived from, should
   // take effect immediately rather than at the next shuffle. force, because the
@@ -1226,12 +1132,6 @@ Item {
       readonly property string incPath: root.incomingMap[screenKey] || ""
       readonly property string oldPath: root.oldMap[screenKey] || ""
       readonly property string scaling: root.configFor(screenKey).scaling
-      // Fullscreen on this monitor pauses video/GIF playback on it (see
-      // the fullscreen watch above). Stills are unaffected: they have
-      // nothing to pause.
-      readonly property bool monFullscreen: root.pauseOnFullscreen
-                                            && (root.fullscreenMonitors[panel.screenKey] === true)
-      readonly property bool shouldPlay: !panel.monFullscreen && !root.suspended
 
       screen: modelData
       anchors { top: true; bottom: true; left: true; right: true }
@@ -1252,9 +1152,9 @@ Item {
       // is what previously starved the second monitor of its reveal.
       function reportIncomingReady() {
         if (!panel.incPath) return
-        if (!incomingLoader.itemReady) return
+        if (incomingFrame.status !== Image.Ready) return
         Qt.callLater(function() {
-          if (!panel.incPath || !incomingLoader.itemReady) return
+          if (!panel.incPath || incomingFrame.status !== Image.Ready) return
           root.noteIncomingReady(panel.screenKey)
         })
       }
@@ -1281,9 +1181,8 @@ Item {
         id: base
         anchors.fill: parent
         active: panel.dispPath !== ""
-        readonly property bool isVideo: root.isVideoPath(panel.dispPath)
         readonly property bool isGif: /\.gif$/i.test(panel.dispPath)
-        sourceComponent: isVideo ? videoComponent : isGif ? animatedComponent : imageComponent
+        sourceComponent: isGif ? animatedComponent : imageComponent
       }
 
       Component {
@@ -1320,59 +1219,9 @@ Item {
           // would hold all of it in memory. A local file loops fine uncached.
           cache: false
           smooth: true
-          playing: panel.shouldPlay
           onStatusChanged: {
             if (status === AnimatedImage.Ready) root.noteBaseReady(panel.screenKey)
             else if (status === AnimatedImage.Error) root.noteBadImage(panel.dispPath)
-          }
-        }
-      }
-
-      // One MediaPlayer + VideoOutput per screen delegate, so each monitor
-      // plays its own clip: two monitors can show two different videos at
-      // once, and the shuffle deal already guarantees they are never the
-      // same clip. Loops infinitely, muted (Qt6 needs an explicit
-      // AudioOutput; volume 0 and muted keeps wallpapers silent).
-      // The first delivered frame is the readiness signal, the same role
-      // Image.Ready plays for stills: noteBaseReady tears the incoming
-      // layer down only once this video is actually showing a frame, so
-      // there is no black flash between the wipe finishing and the first
-      // frame. A decode error marks the clip bad like a bad image, so the
-      // shuffle replaces it instead of sitting on a black desktop.
-      Component {
-        id: videoComponent
-
-        Item {
-          id: videoItem
-          property bool frameReported: false
-          anchors.centerIn: parent
-          width: root.scaledW(panel.scaling, videoOut.videoSink.videoSize.width, videoOut.videoSink.videoSize.height, parent.width, parent.height)
-          height: root.scaledH(panel.scaling, videoOut.videoSink.videoSize.width, videoOut.videoSink.videoSize.height, parent.width, parent.height)
-
-          MediaPlayer {
-            id: player
-            source: root.imageUrl(panel.dispPath)
-            videoOutput: videoOut
-            loops: MediaPlayer.Infinite
-            audioOutput: AudioOutput { muted: true; volume: 0 }
-            playing: panel.shouldPlay
-            onSourceChanged: videoItem.frameReported = false
-            onErrorOccurred: function(err, str) { root.noteBadImage(panel.dispPath) }
-          }
-
-          VideoOutput {
-            id: videoOut
-            anchors.fill: parent
-            fillMode: panel.scaling === "zoom" ? VideoOutput.PreserveAspectCrop : VideoOutput.Stretch
-          }
-
-          Connections {
-            target: videoOut.videoSink
-            enabled: !videoItem.frameReported
-            function onVideoFrameChanged() {
-              videoItem.frameReported = true
-              root.noteBaseReady(panel.screenKey)
-            }
           }
         }
       }
@@ -1394,7 +1243,7 @@ Item {
       Item {
         id: incomingLayer
         anchors.fill: parent
-        visible: panel.incPath !== "" && incomingLoader.itemReady && (root.revealProgress >= 1 || root.revealArmed)
+        visible: panel.incPath !== "" && incomingFrame.status === Image.Ready && (root.revealProgress >= 1 || root.revealArmed)
         layer.enabled: panel.incPath !== "" && root.revealProgress < 1
         layer.smooth: true
         layer.effect: MultiEffect {
@@ -1404,85 +1253,23 @@ Item {
           maskSpreadAtMin: 0.02
         }
 
-        // A plain Image cannot decode a video: it would error and mark the
-        // clip bad. So the incoming layer is a Loader too. The incoming
-        // video plays during the reveal, which matters: it is already
-        // showing frames when the wipe finishes, so it covers the base
-        // video's load time and there is no black flash before the base
-        // player's first frame. Once the base reports ready the incoming
-        // map clears, this Loader deactivates, and steady state is one
-        // decoder per screen again.
-        Loader {
-          id: incomingLoader
+        Image {
+          id: incomingFrame
           anchors.centerIn: parent
-          active: panel.incPath !== ""
-          property bool itemReady: false
-          readonly property bool isVideo: root.isVideoPath(panel.incPath)
-          sourceComponent: isVideo ? incomingVideoComponent : incomingImageComponent
-        }
-
-        Component {
-          id: incomingImageComponent
-
-          Image {
-            anchors.centerIn: parent
-            width: root.scaledW(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
-            height: root.scaledH(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
-            source: root.imageUrl(panel.incPath)
-            fillMode: panel.scaling === "zoom" ? Image.PreserveAspectCrop : Image.Stretch
-            asynchronous: true
-            cache: false
-            smooth: true
-            mipmap: true
-            // An incoming image that errors never reports ready, so the reveal
-            // would sit armed until its timeout and then commit a blank layer.
-            // Swap the path out instead.
-            onStatusChanged: {
-              if (status === Image.Error) root.noteBadImage(panel.incPath)
-              else if (status === Image.Ready) {
-                incomingLoader.itemReady = true
-                panel.reportIncomingReady()
-              }
-            }
-          }
-        }
-
-        Component {
-          id: incomingVideoComponent
-
-          Item {
-            id: incomingVideoItem
-            property bool frameReported: false
-            anchors.centerIn: parent
-            width: root.scaledW(panel.scaling, incomingVideoOut.videoSink.videoSize.width, incomingVideoOut.videoSink.videoSize.height, parent.width, parent.height)
-            height: root.scaledH(panel.scaling, incomingVideoOut.videoSink.videoSize.width, incomingVideoOut.videoSink.videoSize.height, parent.width, parent.height)
-
-            MediaPlayer {
-              id: incomingPlayer
-              source: root.imageUrl(panel.incPath)
-              videoOutput: incomingVideoOut
-              loops: MediaPlayer.Infinite
-              audioOutput: AudioOutput { muted: true; volume: 0 }
-              playing: panel.shouldPlay
-              onSourceChanged: incomingVideoItem.frameReported = false
-              onErrorOccurred: function(err, str) { root.noteBadImage(panel.incPath) }
-            }
-
-            VideoOutput {
-              id: incomingVideoOut
-              anchors.fill: parent
-              fillMode: panel.scaling === "zoom" ? VideoOutput.PreserveAspectCrop : VideoOutput.Stretch
-            }
-
-            Connections {
-              target: incomingVideoOut.videoSink
-              enabled: !incomingVideoItem.frameReported
-              function onVideoFrameChanged() {
-                incomingVideoItem.frameReported = true
-                incomingLoader.itemReady = true
-                root.noteIncomingReady(panel.screenKey)
-              }
-            }
+          width: root.scaledW(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
+          height: root.scaledH(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
+          source: root.imageUrl(panel.incPath)
+          fillMode: panel.scaling === "zoom" ? Image.PreserveAspectCrop : Image.Stretch
+          asynchronous: true
+          cache: false
+          smooth: true
+          mipmap: true
+          // An incoming image that errors never reports ready, so the reveal
+          // would sit armed until its timeout and then commit a blank layer.
+          // Swap the path out instead.
+          onStatusChanged: {
+            if (status === Image.Error) root.noteBadImage(panel.incPath)
+            else panel.reportIncomingReady()
           }
         }
       }
@@ -1518,7 +1305,6 @@ Item {
       Connections {
         target: panel
         function onIncPathChanged() {
-          incomingLoader.itemReady = false
           panel.reportIncomingReady()
         }
       }

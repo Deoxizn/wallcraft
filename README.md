@@ -21,8 +21,7 @@ desktop theme can follow along.
 - **Every image before any repeat** — picks come off a shuffled queue that only
   reshuffles when it empties.
 - **Shuffle** on a timer, on unlock and screensaver exit, or by hand.
-- **Recursive scan** of `.jpg` `.jpeg` `.png` `.gif` `.bmp` `.webp` and video `.mp4` `.m4v` `.mov` `.webm` `.mkv` `.avi`.
-- **Video wallpapers, one per display** — each monitor plays its own clip, looped and muted. A fullscreen window pauses playback on that monitor only.
+- **Recursive scan** of `.jpg` `.jpeg` `.png` `.gif` `.bmp` `.webp`.
 - **Skips files it can't decode** and re-deals that display.
 - **Theme from wallpaper** — recolors everything Hexciri themes. Needs matugen.
 - **Bar widget** for all of it. Middle-click the icon for the next image;
@@ -54,16 +53,6 @@ sudo pacman -S matugen    # Arch extra repo, no AUR helper needed
 Everything else works without it, and the panel tells you when it's missing.
 Add it whenever; nothing needs reinstalling.
 
-**Video wallpapers need QtMultimedia, which wallcraft also does not install
-for you:**
-
-```bash
-sudo pacman -S qt6-multimedia qt6-multimedia-ffmpeg    # Arch extra repo
-```
-
-Without it, video files still appear in the pool but cannot play; stills and
-GIFs are unaffected.
-
 ```bash
 hexciri plugin update pizza.dirty.wallcraft    # update (pulls the nyx branch)
 hexciri plugin remove pizza.dirty.wallcraft    # remove, leaves nothing behind
@@ -92,7 +81,6 @@ Click the wallpaper icon in the bar. Three tabs: **Displays**, **Shuffling**,
 | Auto-shuffle every | `0` | Seconds. `0` is off. |
 | Shuffle on unlock or wake | off | Shuffle on unlock or screensaver exit instead. |
 | Different image per display | on | Off mirrors one image across displays sharing a folder. |
-| Pause video on fullscreen | on | Pause video/GIF playback on a monitor while a window is fullscreen on it. |
 
 **Theme** — global: generate from wallpaper, and light or dark. See
 [Theme from wallpaper](#theme-from-wallpaper).
