@@ -234,8 +234,7 @@ Panel {
     pickerProc.command = ["bash", "-c",
       "find -L " + Util.shellQuote(folder) + (current.recursive ? "" : " -maxdepth 1") +
       " -type f \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif'" +
-      " -o -iname '*.bmp' -o -iname '*.webp' -o -iname '*.mp4' -o -iname '*.m4v'" +
-      " -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' \\) 2>/dev/null | sort | head -500"]
+      " -o -iname '*.bmp' -o -iname '*.webp' \\) 2>/dev/null | sort | head -500"]
     pickerProc.running = true
   }
 
@@ -1160,7 +1159,6 @@ Panel {
                 height: picker.cellHeight
 
                 Image {
-                  id: thumb
                   anchors.fill: parent
                   anchors.margins: Style.space(3)
                   // Util.fileUrl, not "file://" + path: a raw concatenation
@@ -1185,24 +1183,6 @@ Panel {
                     border.color: Color.accent
                     visible: root.current.pinned === modelData
                   }
-                }
-
-                // Videos have no Image thumbnail (plain Image cannot decode
-                // a video file), so the cell would be blank with no way to
-                // tell one clip from another. Show a play marker + basename
-                // when the thumbnail fails to load; stills keep the image.
-                Text {
-                  anchors.fill: parent
-                  anchors.margins: Style.space(6)
-                  visible: thumb.status === Image.Error
-                  verticalAlignment: Text.AlignVCenter
-                  horizontalAlignment: Text.AlignHCenter
-                  wrapMode: Text.Wrap
-                  text: "▶ " + String(modelData).substring(String(modelData).lastIndexOf("/") + 1)
-                  color: root.fg
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.bodySmall
-                  elide: Text.ElideMiddle
                 }
 
                 MouseArea {
