@@ -28,12 +28,18 @@ Item {
   property var shell: null
   property var manifest: null
 
-  // Suspended by owed (Omarchy's wallpaper engine) when it hands the
-  // background to its own renderer for a video/GIF. Without this property
-  // and the setSuspended IPC below, owed's call fails and it falls back to
+  // Suspended by HWE (Hexciri's wallpaper engine, fork of OWE) when it hands
+  // the background to its own renderer for a video/GIF. Without this property
+  // and the setSuspended IPC below, HWE's call fails and it falls back to
   // force-enabling hexciri.background, which restores the stock plugin and
   // disables this clone on every boot.
   property bool suspended: false
+
+  // Per-output suspend, keyed by output name. A display dealt a video is
+  // suspended individually so HWE renders that output while Wallcraft keeps
+  // drawing stills on the others. Reassigned wholesale (never mutated) so
+  // delegate bindings re-evaluate, same pattern as displayedMap.
+  property var suspendedOutputs: ({})
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string stateHome: home + "/.local/state"
@@ -252,6 +258,12 @@ Item {
     return Util.fileUrl(path)
   }
 
+  // Detection only. Wallcraft never plays video itself — HWE owns rendering.
+  // Extensions match the rolled-back attempt (mp4/m4v/mov/webm/mkv/avi).
+  function isVideoPath(path) {
+    return /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(String(path || ""))
+  }
+
   function screenNames() {
     var screens = Quickshell.screens || []
     var names = []
@@ -349,7 +361,8 @@ Item {
       "find -L " + Util.shellQuote(poolKeyFolder(key)) +
       (poolKeyRecursive(key) ? "" : " -maxdepth 1") +
       " -type f \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif'" +
-      " -o -iname '*.bmp' -o -iname '*.webp' \\) 2>/dev/null"]
+      " -o -iname '*.bmp' -o -iname '*.webp' -o -iname '*.mp4' -o -iname '*.m4v'" +
+      " -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' \\) 2>/dev/null"]
     scanProc.running = true
   }
 
@@ -659,14 +672,85 @@ Item {
 
   // The lock screen and `hexciri theme bg current` both read the state
   // symlink, so keep it pointed at something we are actually showing.
+  // A video primary is never written here: when Wallcraft points the link
+  // at a video, HWE's daemon watch fires a global load that wipes all
+  // per-output entries (live test, 2026-12-08). Skipping the write leaves
+  // the link on the last still, which keeps the daemon's still-fallback
+  // sane -- lock screen and theme keep showing the previous still while
+  // HWE plays the video on the primary output. Belt-and-braces alongside
+  // the daemon-side sticky IPC fix; the daemon is the authority, this
+  // just removes the trigger. No fallback to another display's still:
+  // the link stands for the primary display, and a non-primary still
+  // would misrepresent what the lock screen and theme are derived from.
+  // The write is atomic (temp symlink + rename over): `ln -nsf` unlinks
+  // first, and the daemon logs "background symlink unreadable" in the
+  // window where the link does not exist.
   function syncCurrentLink(picks) {
     var primary = primaryPick(picks)
     if (!primary) return
-    linkProc.command = ["ln", "-nsf", primary, currentBackgroundLink]
+    if (isVideoPath(primary)) {
+      console.log("wallcraft: not pointing background link at video, keeping last still: " + primary)
+      return
+    }
+    var tmp = currentBackgroundLink + ".tmp"
+    linkProc.command = ["bash", "-c",
+      "ln -sfn -- " + Util.shellQuote(primary) + " " + Util.shellQuote(tmp) +
+      " && mv -T -- " + Util.shellQuote(tmp) + " " + Util.shellQuote(currentBackgroundLink)]
     linkProc.running = true
   }
 
   Process { id: linkProc }
+
+  // HWE driving. Wallcraft is the source of truth (displayConfig + shuffle
+  // + per-display folders); HWE is a dumb renderer that plays what it is
+  // told per output. `hwe set` / `hwe stop` are the Part 2 IPC contract.
+  // Calls are serialised: a shuffle can issue one per display and the
+  // suspend state for each must track its own call.
+  property var hweQueue: []
+  property var hwePending: null
+
+  function hweEnqueue(cmd, output, path) {
+    hweQueue = hweQueue.concat([{ cmd: cmd, output: String(output), path: String(path || "") }])
+    drainHwe()
+  }
+
+  function drainHwe() {
+    if (hweProc.running || hwePending || !hweQueue.length) return
+    hwePending = hweQueue[0]
+    hweQueue = hweQueue.slice(1)
+    if (hwePending.cmd === "set")
+      hweProc.command = ["hwe", "set", hwePending.output, hwePending.path]
+    else
+      hweProc.command = ["hwe", "stop", hwePending.output]
+    hweProc.running = true
+  }
+
+  Process {
+    id: hweProc
+    onExited: function(code, status) {
+      var job = root.hwePending
+      root.hwePending = null
+      if (job) {
+        if (code === 0) {
+          // set success: output already suspended optimistically, nothing to do.
+          // stop success: show this output again, Wallcraft owns it.
+          if (job.cmd === "stop") root.setSuspendedOutput(job.output, false)
+        } else if (job.cmd === "set") {
+          // set failure: revert the optimistic suspend. The output goes back
+          // to showing the background colour (the base Loader never decodes
+          // a video path, section 3a) until the next shuffle retries it.
+          // The path is NOT marked bad: the video is fine, HWE is not.
+          console.warn("wallcraft: hwe set failed for " + job.output + " (" + job.path + "), exit " + code + " — leaving wallpaper visible")
+          root.setSuspendedOutput(job.output, false)
+        } else {
+          // stop failure: HWE is still playing the old video there, so keep
+          // the output suspended rather than drawing a still over it.
+          console.warn("wallcraft: hwe stop failed for " + job.output + ", exit " + code + " — keeping output suspended")
+        }
+      }
+      root.drainHwe()
+    }
+  }
 
   // ------------------------------------------------------ theme generation
 
@@ -702,6 +786,8 @@ Item {
     var image = pendingThemeImage || currentPrimaryImage()
     if (!image) return
     if (!force && image === themedFrom) return
+    // matugen cannot sample a video frame; the previous palette stays.
+    if (isVideoPath(image)) return
     // matugen plus the theme hooks take about a second. Re-arming instead of
     // queueing means a burst of shuffles ends in one run against the latest
     // image rather than a backlog of runs against stale ones.
@@ -785,7 +871,30 @@ Item {
     revealArmTimeout.restart()
   }
 
+  // For each dealt pick: video → `hwe set` + suspend that output (now, so
+  // there is no black flash while the call round-trips; reverted on failure,
+  // see hweProc); still → `hwe stop` + unsuspend on success, but ONLY for
+  // outputs currently suspended — a still-only desktop with no HWE must not
+  // spawn a failing `hwe stop` (and a warning) on every shuffle.
+  // Picks missing a screen leave that screen alone. The stock no-folder
+  // path (applyGlobal) is deliberately NOT hooked: a video passed via
+  // `hexciri-shell background set` in no-folder mode does not delegate.
+  function syncHweForPicks(picks) {
+    for (var name in picks) {
+      var p = String(picks[name] || "")
+      if (!p) continue
+      if (isVideoPath(p)) {
+        if (suspendedOutputs[name] && displayedMap[name] === p) continue
+        setSuspendedOutput(name, true)
+        hweEnqueue("set", name, p)
+      } else if (suspendedOutputs[name]) {
+        hweEnqueue("stop", name, "")
+      }
+    }
+  }
+
   function applyPerScreen(picks, instant) {
+    syncHweForPicks(picks)
     var names = screenNames()
     var nextOld = ({})
     var changed = false
@@ -827,6 +936,14 @@ Item {
   function setBackground(path, instant) {
     if (hasFolder()) { shuffle(instant); return }
     applyGlobal("", path, path, instant, false)
+  }
+
+  function setSuspendedOutput(output, value) {
+    var next = ({})
+    for (var k in suspendedOutputs) next[k] = suspendedOutputs[k]
+    if (value === true || value === "true") next[String(output)] = true
+    else delete next[String(output)]
+    suspendedOutputs = next
   }
 
   // ----------------------------------------------------------- theme colors
@@ -881,7 +998,7 @@ Item {
     if (revealStartedVersion === backgroundVersion) return
     var names = screenNames()
     if (!names.length) return
-    for (var i = 0; i < names.length; i++) if (!incomingReady[names[i]]) return
+    for (var i = 0; i < names.length; i++) if (!incomingReady[names[i]] && !root.isVideoPath(root.incomingMap[names[i]] || "")) return
     armReveal()
   }
 
@@ -912,7 +1029,7 @@ Item {
     baseReady = next
 
     var names = screenNames()
-    for (var i = 0; i < names.length; i++) if (!next[names[i]]) return
+    for (var i = 0; i < names.length; i++) if (!next[names[i]] && !root.isVideoPath(root.displayedMap[names[i]] || "")) return
     incomingMap = ({})
     oldMap = ({})
     finishingTransition = false
@@ -973,6 +1090,10 @@ Item {
       root.suspended = value === "true"
     }
 
+    function setSuspendedOutput(output: string, value: string): void {
+      root.setSuspendedOutput(output, value === "true")
+    }
+
     function transition(fromPath: string, path: string): void {
       if (root.hasFolder()) { root.shuffle(false); return }
       root.applyGlobal(fromPath, path, path, false, false)
@@ -1008,6 +1129,7 @@ Item {
     function generateTheme(): string {
       var image = root.currentPrimaryImage()
       if (!image) return "no wallpaper is displayed yet"
+      if (root.isVideoPath(image)) return "primary display is showing a video — theme unchanged"
       root.pendingThemeImage = image
       root.runThemeGeneration(true)
       return "ok"
@@ -1036,7 +1158,8 @@ Item {
         autoTheme: root.autoTheme,
         themeMode: root.themeMode,
         primaryDisplay: root.primaryScreenName(),
-        displays: root.screenNames()
+        displays: root.screenNames(),
+        suspendedOutputs: root.suspendedOutputs
       })
     }
   }
@@ -1135,7 +1258,7 @@ Item {
 
       screen: modelData
       anchors { top: true; bottom: true; left: true; right: true }
-      visible: !root.suspended
+      visible: !root.suspended && !root.suspendedOutputs[panel.screenKey]
 
       // Hyprland 0.57 moves layer surfaces along with their monitor, so no
       // remap guard is needed; ScreenMoveRemap no longer exists in the shell.
@@ -1180,7 +1303,7 @@ Item {
       Loader {
         id: base
         anchors.fill: parent
-        active: panel.dispPath !== ""
+        active: panel.dispPath !== "" && !root.isVideoPath(panel.dispPath)
         readonly property bool isGif: /\.gif$/i.test(panel.dispPath)
         sourceComponent: isGif ? animatedComponent : imageComponent
       }
@@ -1231,7 +1354,7 @@ Item {
         anchors.centerIn: parent
         width: root.scaledW(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
         height: root.scaledH(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
-        source: root.imageUrl(panel.oldPath)
+        source: root.isVideoPath(panel.oldPath) ? "" : root.imageUrl(panel.oldPath)
         fillMode: panel.scaling === "zoom" ? Image.PreserveAspectCrop : Image.Stretch
         asynchronous: true
         cache: false
@@ -1258,7 +1381,7 @@ Item {
           anchors.centerIn: parent
           width: root.scaledW(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
           height: root.scaledH(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
-          source: root.imageUrl(panel.incPath)
+          source: root.isVideoPath(panel.incPath) ? "" : root.imageUrl(panel.incPath)
           fillMode: panel.scaling === "zoom" ? Image.PreserveAspectCrop : Image.Stretch
           asynchronous: true
           cache: false

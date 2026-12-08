@@ -80,6 +80,70 @@ test('expands home in widget folder paths before scanning', () => {
   assert.equal(expandHome('', '/home/devi'), '');
 });
 
+test('detects video paths for HWE delegation', () => {
+  const service = readFileSync(new URL('../Background.qml', import.meta.url), 'utf8');
+  const m = service.match(/  function isVideoPath\([^]*?\n  \}/);
+  assert.ok(m, 'Background.qml defines isVideoPath');
+  const isVideoPath = vm.runInNewContext(m[0] + '\nisVideoPath');
+  for (const ext of ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi']) {
+    assert.equal(isVideoPath('/w/clip.' + ext), true);
+    assert.equal(isVideoPath('/w/CLIP.' + ext.toUpperCase()), true);
+  }
+  for (const ext of ['jpg', 'png', 'gif', 'webp']) {
+    assert.equal(isVideoPath('/w/pic.' + ext), false);
+  }
+  assert.equal(isVideoPath(''), false);
+});
+
+test('syncCurrentLink never writes a video path to the background symlink', () => {
+  // Regression (live test, 2026-12-08): Wallcraft pointing the state
+  // symlink at a video made HWE's daemon watch fire a global load that
+  // wiped all per-output entries. The link must stay on the last still.
+  // The still write must also be atomic (temp symlink + rename over):
+  // `ln -nsf` unlinks first, and the daemon logs "background symlink
+  // unreadable" in the window where the link does not exist.
+  const service = readFileSync(new URL('../Background.qml', import.meta.url), 'utf8');
+  const grab = (name) => {
+    const m = service.match(new RegExp('  function ' + name + '\\([^]*?\\n  \\}'));
+    assert.ok(m, 'Background.qml defines ' + name);
+    return m[0];
+  };
+  const ctx = {
+    currentBackgroundLink: '/tmp/wallcraft-test/background',
+    linkProc: { command: null, running: false },
+    primaryScreenName: () => 'DP-4',
+    Util: { shellQuote: (s) => "'" + String(s).replace(/'/g, "'\\''") + "'" },
+    console: { log: () => {} },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(grab('isVideoPath') + '\n' + grab('primaryPick') + '\n' + grab('syncCurrentLink'), ctx);
+
+  // Video primary: link untouched, no Process started.
+  ctx.syncCurrentLink({ 'DP-4': '/w/clip.mp4', 'HDMI-A-2': '/w/other.jpg' });
+  assert.equal(ctx.linkProc.running, false);
+  assert.equal(ctx.linkProc.command, null);
+  ctx.syncCurrentLink({ 'DP-4': '/w/CLIP.MOV' });
+  assert.equal(ctx.linkProc.running, false);
+  assert.equal(ctx.linkProc.command, null);
+
+  // Empty primary: same no-op as before.
+  ctx.syncCurrentLink({});
+  assert.equal(ctx.linkProc.running, false);
+
+  // Still primary: written, via atomic temp-symlink + rename, not ln -nsf.
+  ctx.syncCurrentLink({ 'DP-4': '/w/pic.jpg', 'HDMI-A-2': '/w/other.png' });
+  assert.equal(ctx.linkProc.running, true);
+  assert.equal(ctx.linkProc.command[0], 'bash');
+  assert.equal(ctx.linkProc.command[1], '-c');
+  const shell = ctx.linkProc.command[2];
+  assert.match(shell, /ln -sfn /);
+  assert.match(shell, /mv -T /);
+  assert.match(shell, /\/w\/pic\.jpg/);
+  assert.match(shell, /background\.tmp/);
+  assert.doesNotMatch(shell, /ln -nsf/);
+  assert.doesNotMatch(shell, /\.mp4/);
+});
+
 test('reads the version through the public service API', () => {
   assert.equal(versionFor(null, id), '');
   assert.equal(versionFor({ serviceFor: () => null }, id), '');
