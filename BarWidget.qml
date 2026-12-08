@@ -234,7 +234,8 @@ Panel {
     pickerProc.command = ["bash", "-c",
       "find -L " + Util.shellQuote(folder) + (current.recursive ? "" : " -maxdepth 1") +
       " -type f \\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif'" +
-      " -o -iname '*.bmp' -o -iname '*.webp' \\) 2>/dev/null | sort | head -500"]
+      " -o -iname '*.bmp' -o -iname '*.webp' -o -iname '*.mp4' -o -iname '*.m4v'" +
+      " -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' \\) 2>/dev/null | sort | head -500"]
     pickerProc.running = true
   }
 
