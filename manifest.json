@@ -32,7 +32,8 @@
       "autoTheme": false,
       "themeMode": "dark",
       "folder": "",
-      "recursive": true
+      "recursive": true,
+      "pauseOnFullscreen": true
     },
     "schema": [
       {
@@ -106,6 +107,13 @@
         "label": "Search subfolders (legacy)",
         "defaultValue": true,
         "description": "As above; superseded by the per-display setting."
+      },
+      {
+        "key": "pauseOnFullscreen",
+        "type": "boolean",
+        "label": "Pause video on fullscreen",
+        "defaultValue": true,
+        "description": "Pause video/GIF playback on a monitor while a window is fullscreen on it. Stills are unaffected."
       }
     ]
   },
