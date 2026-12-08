@@ -1168,20 +1168,61 @@ Item {
       // the four scaling modes need a size the box cannot express. Anything
       // larger than the screen is cropped by the layer surface, which is what
       // "zoom" and an oversized "actual" both want.
-      Image {
+      // Plain Image decodes one static frame and stops: a GIF wallpaper
+      // would sit on its first frame forever. AnimatedImage is Image's
+      // QMovie-backed sibling (same Status enum, same source/fillMode/
+      // asynchronous/cache API) and plays GIFs automatically (playing
+      // defaults true, loops infinitely). Only GIFs take the animated
+      // path. The loader fills the panel; each component centres itself
+      // with the same explicit-size geometry the old Image had.
+      // AnimatedImage has no mipmap property, so it is dropped on the
+      // animated path only.
+      Loader {
         id: base
-        anchors.centerIn: parent
-        width: root.scaledW(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
-        height: root.scaledH(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
-        source: root.imageUrl(panel.dispPath)
-        fillMode: panel.scaling === "zoom" ? Image.PreserveAspectCrop : Image.Stretch
-        asynchronous: true
-        cache: true
-        smooth: true
-        mipmap: true
-        onStatusChanged: {
-          if (status === Image.Ready) root.noteBaseReady(panel.screenKey)
-          else if (status === Image.Error) root.noteBadImage(panel.dispPath)
+        anchors.fill: parent
+        active: panel.dispPath !== ""
+        readonly property bool isGif: /\.gif$/i.test(panel.dispPath)
+        sourceComponent: isGif ? animatedComponent : imageComponent
+      }
+
+      Component {
+        id: imageComponent
+
+        Image {
+          anchors.centerIn: parent
+          width: root.scaledW(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
+          height: root.scaledH(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
+          source: root.imageUrl(panel.dispPath)
+          fillMode: panel.scaling === "zoom" ? Image.PreserveAspectCrop : Image.Stretch
+          asynchronous: true
+          cache: true
+          smooth: true
+          mipmap: true
+          onStatusChanged: {
+            if (status === Image.Ready) root.noteBaseReady(panel.screenKey)
+            else if (status === Image.Error) root.noteBadImage(panel.dispPath)
+          }
+        }
+      }
+
+      Component {
+        id: animatedComponent
+
+        AnimatedImage {
+          anchors.centerIn: parent
+          width: root.scaledW(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
+          height: root.scaledH(panel.scaling, implicitWidth, implicitHeight, parent.width, parent.height)
+          source: root.imageUrl(panel.dispPath)
+          fillMode: panel.scaling === "zoom" ? AnimatedImage.PreserveAspectCrop : AnimatedImage.Stretch
+          asynchronous: true
+          // Every frame of a cached animation is cached: a long or large GIF
+          // would hold all of it in memory. A local file loops fine uncached.
+          cache: false
+          smooth: true
+          onStatusChanged: {
+            if (status === AnimatedImage.Ready) root.noteBaseReady(panel.screenKey)
+            else if (status === AnimatedImage.Error) root.noteBadImage(panel.dispPath)
+          }
         }
       }
 
