@@ -21,7 +21,13 @@ desktop theme can follow along.
 - **Every image before any repeat** — picks come off a shuffled queue that only
   reshuffles when it empties.
 - **Shuffle** on a timer, on unlock and screensaver exit, or by hand.
-- **Recursive scan** of `.jpg` `.jpeg` `.png` `.gif` `.bmp` `.webp`.
+- **Recursive scan** of `.jpg` `.jpeg` `.png` `.gif` `.bmp` `.webp`, plus
+  video `.mp4` `.m4v` `.mov` `.webm` `.mkv` `.avi` when HWE is installed.
+- **Video wallpapers** — one muted, looping video per display via
+  [HWE](https://github.com/Deoxizn/hwe). Video cells in the picker show a
+  cached first-frame thumbnail; thumbnails live under
+  `~/.local/state/hexciri/wallcraft/thumbs/` and regenerate when the video
+  changes.
 - **Skips files it can't decode** and re-deals that display.
 - **Theme from wallpaper** — recolors everything Hexciri themes. Needs matugen.
 - **Bar widget** for all of it. Middle-click the icon for the next image;

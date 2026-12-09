@@ -249,6 +249,24 @@ Panel {
     }
   }
 
+  // Video thumbnails: first frame, cached on disk. The picker delegate is a
+  // plain Image, which cannot decode video, so video cells were blank.
+  // bin/wallcraft-video-thumb prints the cached thumbnail path
+  // (generating it on first sight) or nothing on failure, and the cell
+  // stays blank exactly as before.
+  LocalPath {
+    id: localPath
+  }
+
+  readonly property string videoThumbScript: localPath.fromUrl(Qt.resolvedUrl("bin/wallcraft-video-thumb"))
+
+  // Same extension list as the service's isVideoPath (Background.qml);
+  // the widget cannot call the service's function, so the one-liner is
+  // duplicated here rather than shared.
+  function isVideoPath(path) {
+    return /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(String(path || ""))
+  }
+
   // The picker shows the folder of whichever display is being edited, so it
   // has to reload when either changes -- not only when single mode is chosen.
   // Guarded: both fire while the component is still being built, before the
@@ -1159,6 +1177,40 @@ Panel {
                 width: picker.cellWidth
                 height: picker.cellHeight
 
+                // Video cells show a cached first-frame thumbnail instead
+                // of blank: the delegate is a plain Image and cannot decode
+                // video. bin/wallcraft-video-thumb prints the cached
+                // thumbnail path (generating it on first sight) or nothing
+                // on failure, and the cell stays blank exactly as before.
+                // One short-lived process per visible video cell; GridView
+                // only instantiates delegates in view, and a cached
+                // thumbnail returns in milliseconds.
+                readonly property bool isVideo: root.isVideoPath(modelData)
+                property string thumbSource: ""
+                property string thumbRequestedFor: ""
+
+                // GridView recycles delegates while scrolling, so a video
+                // cell can be rebound to a different file while its
+                // thumbnail process is still running. Resetting here keeps
+                // the old thumbnail off the new cell, and the script prints
+                // the source path alongside the thumbnail so a late result
+                // for the old file is discarded rather than applied.
+                onModelDataChanged: {
+                  thumbSource = ""
+                  thumbRequestedFor = ""
+                  requestThumb()
+                }
+
+                Component.onCompleted: requestThumb()
+
+                function requestThumb() {
+                  if (!isVideo || thumbRequestedFor === String(modelData)) return
+                  thumbRequestedFor = String(modelData)
+                  if (thumbProc.running) thumbProc.running = false
+                  thumbProc.command = ["bash", root.videoThumbScript, String(modelData)]
+                  thumbProc.running = true
+                }
+
                 Image {
                   anchors.fill: parent
                   anchors.margins: Style.space(3)
@@ -1167,7 +1219,7 @@ Panel {
                   // legal in filenames, which is why thumbnails went blank
                   // for folders whose names contained them. The hover
                   // preview already used fileUrl; the picker did not.
-                  source: Util.fileUrl(modelData)
+                  source: thumbSource !== "" ? Util.fileUrl(thumbSource) : (isVideo ? "" : Util.fileUrl(modelData))
                   fillMode: Image.PreserveAspectCrop
                   asynchronous: true
                   cache: true
@@ -1183,6 +1235,17 @@ Panel {
                     border.width: Style.normalBorderWidth * 2
                     border.color: Color.accent
                     visible: root.current.pinned === modelData
+                  }
+                }
+
+                Process {
+                  id: thumbProc
+                  stdout: StdioCollector {
+                    waitForEnd: true
+                    onStreamFinished: {
+                      var parts = String(text || "").trim().split("\t")
+                      if (parts.length === 2 && parts[1] === String(modelData)) thumbSource = parts[0]
+                    }
                   }
                 }
 

@@ -1,0 +1,72 @@
+#!/bin/bash
+#
+# Print the cached first-frame thumbnail for a video, generating it if needed.
+#
+#   wallcraft-video-thumb <video-path>
+#
+# Prints the thumbnail path on stdout and exits 0. Prints nothing and exits
+# non-zero when the video cannot be read or no thumbnail could be made: the
+# picker then leaves the cell blank, exactly as it did before thumbnails.
+#
+# Cache key: sha256 of the absolute path + mtime + size, so a video that is
+# replaced or re-encoded gets a fresh thumbnail instead of a stale one.
+# Thumbnails live under the Hexciri state dir next to the background link,
+# one ~320px JPEG per video.
+#
+# Frame choice: the point is a recognizable still from the video, and the
+# literal first frame is often black (fade-in, encoder delay). So
+# ffmpegthumbnailer is preferred -- it seeks to a representative early
+# frame -- and plain ffmpeg takes the frame at 0s as the fallback.
+# Either way the picker shows the video instead of a blank cell.
+#
+# The thumbnail is published with an atomic rename, so a picker cell that
+# reads it mid-generation never sees a half-written file, and concurrent
+# runs for the same video (two delegates, fast scrolling) cannot corrupt it.
+
+set -uo pipefail
+
+video="${1:-}"
+[[ -n "$video" ]] || exit 1
+
+cache_dir="${XDG_STATE_HOME:-$HOME/.local/state}/hexciri/wallcraft/thumbs"
+mkdir -p -- "$cache_dir" 2>/dev/null || exit 1
+
+# stat fails for a missing or unreadable video: nothing to thumbnail.
+stat_out="$(stat -c '%Y %s' -- "$video" 2>/dev/null)" || exit 1
+key="$(printf '%s|%s' "$video" "$stat_out" | sha256sum | cut -c1-32)"
+thumb="$cache_dir/$key.jpg"
+
+# Fresh cached thumbnail: return it without spawning a decoder.
+# Both paths are printed, tab-separated, so the picker can check the
+# result still belongs to the cell that asked for it: GridView recycles
+# delegates while scrolling, and a slow generation finishing after a
+# recycle must not land the old video's thumbnail on the new cell.
+if [[ -s "$thumb" ]]; then
+  printf '%s\t%s\n' "$thumb" "$video"
+  exit 0
+fi
+
+tmp="$thumb.tmp.$$.jpg"
+# The temp name must keep a .jpg suffix: both ffmpegthumbnailer and ffmpeg
+# pick the output format from the extension, and a bare .tmp name fails.
+generated=0
+if command -v ffmpegthumbnailer >/dev/null 2>&1; then
+  if ffmpegthumbnailer -i "$video" -o "$tmp" -s 320 -q 8 2>/dev/null; then
+    generated=1
+  fi
+fi
+if [[ "$generated" -eq 0 ]] && command -v ffmpeg >/dev/null 2>&1; then
+  if ffmpeg -v error -y -ss 0 -i "$video" -vframes 1 -vf scale=320:-1 -q:v 4 "$tmp" 2>/dev/null; then
+    generated=1
+  fi
+fi
+
+# Only publish a real file: a decoder can exit 0 and still leave nothing
+# usable behind, and a zero-byte thumbnail would be cached forever.
+if [[ "$generated" -eq 1 && -s "$tmp" ]]; then
+  mv -f -- "$tmp" "$thumb"
+  printf '%s\t%s\n' "$thumb" "$video"
+  exit 0
+fi
+rm -f -- "$tmp"
+exit 1

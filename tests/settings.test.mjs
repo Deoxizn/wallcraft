@@ -95,6 +95,45 @@ test('detects video paths for HWE delegation', () => {
   assert.equal(isVideoPath(''), false);
 });
 
+test('the picker widget detects video paths the same way as the service', () => {
+  // The widget cannot call the service's isVideoPath, so it carries its
+  // own copy. The two must agree, or video cells would show the wrong
+  // thumbnail source (or stills would go through the video path).
+  const widget = readFileSync(new URL('../BarWidget.qml', import.meta.url), 'utf8');
+  const m = widget.match(/  function isVideoPath\([^]*?\n  \}/);
+  assert.ok(m, 'BarWidget.qml defines isVideoPath');
+  const isVideoPath = vm.runInNewContext(m[0] + '\nisVideoPath');
+  for (const ext of ['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi']) {
+    assert.equal(isVideoPath('/w/clip.' + ext), true);
+    assert.equal(isVideoPath('/w/CLIP.' + ext.toUpperCase()), true);
+  }
+  for (const ext of ['jpg', 'png', 'gif', 'webp', 'bmp']) {
+    assert.equal(isVideoPath('/w/pic.' + ext), false);
+  }
+  assert.equal(isVideoPath(''), false);
+});
+
+test('picker video cells use a cached first-frame thumbnail, not a text fallback', () => {
+  // Regression guard for bb03cc5e (2026-12-07): a delegate Text block
+  // ("▶ basename") broke the whole wallpaper list. Video thumbnails come
+  // from bin/wallcraft-video-thumb via a per-cell Process instead, and the
+  // cell stays blank on failure exactly as before.
+  const widget = readFileSync(new URL('../BarWidget.qml', import.meta.url), 'utf8');
+  assert.doesNotMatch(widget, /▶/);
+  assert.match(widget, /readonly property string videoThumbScript: localPath\.fromUrl\(Qt\.resolvedUrl\("bin\/wallcraft-video-thumb"\)\)/);
+  assert.match(widget, /function requestThumb\(\)/);
+  assert.match(widget, /thumbProc\.command = \["bash", root\.videoThumbScript, String\(modelData\)\]/);
+  // The thumbnail is only applied when the script's output still belongs
+  // to the cell that asked: GridView recycles delegates while scrolling,
+  // and a late result for the old file must not land on the new cell.
+  assert.match(widget, /if \(parts\.length === 2 && parts\[1\] === String\(modelData\)\) thumbSource = parts\[0\]/);
+  // Video cells show the thumbnail when ready, blank while generating;
+  // stills decode directly as before.
+  assert.match(widget, /source: thumbSource !== "" \? Util\.fileUrl\(thumbSource\) : \(isVideo \? "" : Util\.fileUrl\(modelData\)\)/);
+  // Recycled delegates reset instead of carrying the old thumbnail over.
+  assert.match(widget, /onModelDataChanged: \{[^}]*thumbSource = ""[^}]*requestThumb\(\)[^}]*\}/);
+});
+
 test('syncCurrentLink never writes a video path to the background symlink', () => {
   // Regression (live test, 2026-12-08): Wallcraft pointing the state
   // symlink at a video made HWE's daemon watch fire a global load that
