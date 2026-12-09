@@ -293,3 +293,221 @@ test('mode switch to Single is one atomic save, not mode then pin', () => {
   assert.ok(modeBlock, 'mode ButtonGroup onChanged exists');
   assert.doesNotMatch(modeBlock[0], /pinCurrent\(\)/);
 });
+
+// --- Fix 4 / Fix 5: mixed video/still sticky-black (2026-12-08) ---
+// Switching to Single while a video was showing pinned the video, and the
+// service's unchanged-video skip then left the output suspended with no
+// live HWE call behind it; the global suspend stuck and the still monitor
+// stayed black. The service now reconciles on mode change (no skip),
+// never deals a video as a single-mode fallback, and clears the global
+// suspend itself when its own state says nothing is video-suspended.
+function backgroundContext(overrides) {
+  const service = readFileSync(new URL('../Background.qml', import.meta.url), 'utf8');
+  const grab = (name) => {
+    const m = service.match(new RegExp('  function ' + name + '\\([^]*?\\n  \\}'));
+    assert.ok(m, 'Background.qml defines ' + name);
+    return m[0];
+  };
+  const ctx = {
+    suspended: false,
+    suspendedOutputs: {},
+    displayedMap: {},
+    incomingMap: {},
+    perDisplay: true,
+    hweCalls: [],
+    hweEnqueue: (cmd, output, path) => { ctx.hweCalls.push([cmd, output, path]); },
+    screenNames: () => ['DP-4', 'HDMI-A-2'],
+    ...overrides,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    grab('isVideoPath') + '\n' + grab('setSuspendedOutput') + '\n' +
+    grab('maybeClearGlobalSuspend') + '\n' + grab('syncHweForPicks') + '\n' +
+    grab('reconcileHweForPicks'),
+    ctx,
+  );
+  return ctx;
+}
+
+function pickContext(configs, displayed, pool, dealt) {
+  const service = readFileSync(new URL('../Background.qml', import.meta.url), 'utf8');
+  const grab = (name) => {
+    const m = service.match(new RegExp('  function ' + name + '\\([^]*?\\n  \\}'));
+    assert.ok(m, 'Background.qml defines ' + name);
+    return m[0];
+  };
+  const dealScript = (dealt || []).slice();
+  const ctx = {
+    displayedMap: JSON.parse(JSON.stringify(displayed)),
+    perDisplay: true,
+    screenNames: () => Object.keys(configs),
+    configFor: (name) => JSON.parse(JSON.stringify(configs[name])),
+    poolKeyFor: () => 'k',
+    usablePoolFor: () => pool.slice(),
+    dealNext: () => (dealScript.length ? [dealScript.shift()] : []),
+    dealScript,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(grab('isVideoPath') + '\n' + grab('pickForScreens'), ctx);
+  return ctx;
+}
+
+const singleCfg = (pinned) => ({ folder: '/w', recursive: true, mode: 'single', pinned, scaling: 'zoom' });
+
+test('single mode with no pin deals a still when a video is showing', () => {
+  const ctx = pickContext(
+    { 'DP-4': singleCfg(''), 'HDMI-A-2': singleCfg('/w/hdmi.jpg') },
+    { 'DP-4': '/w/clip.mp4', 'HDMI-A-2': '/w/hdmi.jpg' },
+    ['/w/a.jpg', '/w/b.jpg'], ['/w/a.jpg'],
+  );
+  const picks = ctx.pickForScreens();
+  assert.equal(picks['DP-4'], '/w/a.jpg');
+  assert.equal(picks['HDMI-A-2'], '/w/hdmi.jpg');
+});
+
+test('single-mode fallback skips videos dealt from the pool', () => {
+  const ctx = pickContext(
+    { 'DP-4': singleCfg(''), 'HDMI-A-2': singleCfg('/w/hdmi.jpg') },
+    { 'DP-4': '/w/clip.mp4', 'HDMI-A-2': '/w/hdmi.jpg' },
+    ['/w/clip.mp4', '/w/a.jpg'], ['/w/clip.mp4', '/w/a.jpg'],
+  );
+  assert.equal(ctx.pickForScreens()['DP-4'], '/w/a.jpg');
+});
+
+test('single mode keeps an explicit video pin (deliberate video wallpaper)', () => {
+  const ctx = pickContext(
+    { 'DP-4': singleCfg('/w/clip.mp4'), 'HDMI-A-2': singleCfg('/w/hdmi.jpg') },
+    { 'DP-4': '/w/other.jpg', 'HDMI-A-2': '/w/hdmi.jpg' },
+    ['/w/a.jpg'], ['/w/a.jpg'],
+  );
+  assert.equal(ctx.pickForScreens()['DP-4'], '/w/clip.mp4');
+  // No deal consumed: an explicit pin never touches the queue.
+  assert.equal(ctx.dealScript.length, 1);
+});
+
+test('single mode with no pin and no still to deal leaves the video playing', () => {
+  const ctx = pickContext(
+    { 'DP-4': singleCfg(''), 'HDMI-A-2': singleCfg('/w/hdmi.jpg') },
+    { 'DP-4': '/w/clip.mp4', 'HDMI-A-2': '/w/hdmi.jpg' },
+    ['/w/clip.mp4'], ['/w/clip.mp4'],
+  );
+  const picks = ctx.pickForScreens();
+  assert.equal('DP-4' in picks, false);
+  assert.equal(picks['HDMI-A-2'], '/w/hdmi.jpg');
+});
+
+test('reconcile re-sets an unchanged video pick; normal sync still skips it', () => {
+  const ctx = backgroundContext({
+    suspendedOutputs: { 'DP-4': true },
+    displayedMap: { 'DP-4': '/w/clip.mp4' },
+  });
+  ctx.syncHweForPicks({ 'DP-4': '/w/clip.mp4' });
+  assert.deepEqual(ctx.hweCalls, []);
+  ctx.reconcileHweForPicks({ 'DP-4': '/w/clip.mp4' });
+  assert.deepEqual(ctx.hweCalls, [['set', 'DP-4', '/w/clip.mp4']]);
+  assert.equal(ctx.suspendedOutputs['DP-4'], true);
+});
+
+test('reconcile stops a suspended output whose new pick is a still', () => {
+  const ctx = backgroundContext({
+    suspended: true,
+    suspendedOutputs: { 'DP-4': true },
+    displayedMap: { 'DP-4': '/w/clip.mp4' },
+  });
+  ctx.reconcileHweForPicks({ 'DP-4': '/w/a.jpg', 'HDMI-A-2': '/w/b.jpg' });
+  assert.deepEqual(ctx.hweCalls, [['stop', 'DP-4', '']]);
+  // The stop is still in flight (async): the global suspend must NOT
+  // clear until the stop lands and the still is actually showing.
+  assert.equal(ctx.suspended, true);
+  // Stop lands, transition committed: clearing the last suspended output
+  // clears the global suspend too.
+  ctx.displayedMap = { 'DP-4': '/w/a.jpg', 'HDMI-A-2': '/w/b.jpg' };
+  ctx.setSuspendedOutput('DP-4', false);
+  // deepEqual against a fresh {} fails across the vm context boundary
+  // (different prototype), so compare keys instead.
+  assert.equal(Object.keys(ctx.suspendedOutputs).length, 0);
+  assert.equal(ctx.suspended, false);
+});
+
+test('global suspended clears only when nothing is video-suspended', () => {
+  const ctx = backgroundContext({
+    suspended: true,
+    suspendedOutputs: {},
+    displayedMap: { 'DP-4': '/w/a.jpg', 'HDMI-A-2': '/w/b.jpg' },
+    incomingMap: {},
+  });
+  ctx.maybeClearGlobalSuspend();
+  assert.equal(ctx.suspended, false);
+
+  // A video still showing anywhere blocks the clear.
+  ctx.suspended = true;
+  ctx.displayedMap = { 'DP-4': '/w/clip.mp4', 'HDMI-A-2': '/w/b.jpg' };
+  ctx.maybeClearGlobalSuspend();
+  assert.equal(ctx.suspended, true);
+  ctx.displayedMap = { 'DP-4': '/w/a.jpg', 'HDMI-A-2': '/w/b.jpg' };
+  ctx.incomingMap = { 'HDMI-A-2': '/w/clip.mp4' };
+  ctx.maybeClearGlobalSuspend();
+  assert.equal(ctx.suspended, true);
+
+  // A suspended output blocks the clear even with no video showing.
+  ctx.incomingMap = {};
+  ctx.suspendedOutputs = { 'DP-4': true };
+  ctx.maybeClearGlobalSuspend();
+  assert.equal(ctx.suspended, true);
+});
+
+test('modesChanged reports a mode change exactly once', () => {
+  const service = readFileSync(new URL('../Background.qml', import.meta.url), 'utf8');
+  const m = service.match(/  function modesChanged\([^]*?\n  \}/);
+  assert.ok(m, 'Background.qml defines modesChanged');
+  let modes = { 'DP-4': 'shuffle', 'HDMI-A-2': 'shuffle' };
+  const ctx = {
+    lastModes: {},
+    screenNames: () => Object.keys(modes),
+    configFor: (name) => ({ mode: modes[name] }),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(m[0], ctx);
+  assert.equal(ctx.modesChanged(), true);
+  assert.equal(ctx.modesChanged(), false);
+  modes = { 'DP-4': 'single', 'HDMI-A-2': 'shuffle' };
+  assert.equal(ctx.modesChanged(), true);
+  assert.equal(ctx.modesChanged(), false);
+});
+
+function pinCurrentContext(shown, folder) {
+  const widget = readFileSync(new URL('../BarWidget.qml', import.meta.url), 'utf8');
+  const grab = (name) => {
+    const m = widget.match(new RegExp('  function ' + name + '\\([^]*?\\n  \\}'));
+    assert.ok(m, 'BarWidget.qml defines ' + name);
+    return m[0];
+  };
+  const ctx = {
+    editingKey: 'DP-4',
+    screenPicks: { 'DP-4': shown },
+    current: { folder },
+    persistCalls: [],
+    root: { persistDisplay: (k, v) => { ctx.persistCalls.push([k, v]); } },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(grab('currentShown') + '\n' + grab('isVideoPath') + '\n' + grab('pinCurrent'), ctx);
+  // pinCurrent calls root.isVideoPath and root.persistDisplay; the extracted
+  // isVideoPath lives on the context, so wire it onto root.
+  ctx.root.isVideoPath = ctx.isVideoPath;
+  return ctx;
+}
+
+test('pinCurrent refuses to pin a video', () => {
+  const video = pinCurrentContext('/w/clip.mp4', '/w');
+  assert.equal(video.pinCurrent(), '');
+  assert.deepEqual(video.persistCalls, []);
+  const still = pinCurrentContext('/w/a.jpg', '/w');
+  assert.equal(still.pinCurrent(), '/w/a.jpg');
+  assert.deepEqual(still.persistCalls, [['pinned', '/w/a.jpg']]);
+});
+
+test('mode switch to Single never pins a video', () => {
+  const widget = readFileSync(new URL('../BarWidget.qml', import.meta.url), 'utf8');
+  assert.match(widget, /if \(shown !== "" && !root\.isVideoPath\(shown\)\) changes\.pinned = shown/);
+  assert.match(widget, /visible: root\.current\.mode === "single" && root\.current\.pinned === "" && root\.currentShown\(\) !== "" && !root\.isVideoPath\(root\.currentShown\(\)\)/);
+});

@@ -112,7 +112,11 @@ Panel {
     // accident would make Single stick to an image outside the folder.
     if (String(current.folder || "").trim() === "") return ""
     var shown = currentShown()
-    if (shown !== "") root.persistDisplay("pinned", shown)
+    // Never pin a video: single mode cannot display one in the panel, so
+    // the pin would freeze the HWE video in place (Fix 4) and the display
+    // would go black on the next rescan. The button hides for videos too.
+    if (shown === "" || root.isVideoPath(shown)) return ""
+    root.persistDisplay("pinned", shown)
     return shown
   }
 
@@ -1128,7 +1132,11 @@ Panel {
                 var changes = { mode: "single" }
                 if (String(root.current.folder || "").trim() !== "") {
                   var shown = root.currentShown()
-                  if (shown !== "") changes.pinned = shown
+                  // Never pin a video: single mode cannot display one in
+                  // the panel, so the pin would freeze the HWE video in
+                  // place (Fix 4). An older still pin stays untouched;
+                  // an empty pin lets the service deal a still instead.
+                  if (shown !== "" && !root.isVideoPath(shown)) changes.pinned = shown
                 }
                 root.persistDisplayChanges(changes)
                 root.loadPicker()
@@ -1141,7 +1149,7 @@ Panel {
           // Explicit version of the same thing, for when Single was already
           // on and the pin was never saved (the pre-fix behaviour).
           Button {
-            visible: root.current.mode === "single" && root.current.pinned === "" && root.currentShown() !== ""
+            visible: root.current.mode === "single" && root.current.pinned === "" && root.currentShown() !== "" && !root.isVideoPath(root.currentShown())
             text: "Pin current wallpaper"
             bordered: true
             leftAlign: true

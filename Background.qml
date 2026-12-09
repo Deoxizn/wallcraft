@@ -552,7 +552,28 @@ Item {
         // No pin saved yet (the pre-fix shuffle-then-single workflow never
         // wrote one): keep what is already on screen instead of dropping
         // the display to nothing on the next rescan or shell restart cycle.
-        else if (displayedMap[name]) picks[name] = displayedMap[name]
+        // Unless what is on screen is a video: single mode cannot display
+        // a video in the panel, so keeping it would freeze the HWE video
+        // in place (Fix 4) — the display would stay suspended with no live
+        // HWE call behind it. Deal one still from the pool instead; the
+        // dealt still then sticks via this same fallback on later rescans.
+        // Attempts skip videos and anything already showing, so a
+        // video-heavy pool costs a few queue positions, never a repeat.
+        // Pool dry or all-video: no pick — the video keeps playing rather
+        // than the panel going black with nothing to show.
+        else if (displayedMap[name] && !isVideoPath(displayedMap[name])) picks[name] = displayedMap[name]
+        else if (displayedMap[name]) {
+          var stillKey = poolKeyFor(name)
+          if (stillKey !== "" && usablePoolFor(stillKey).length) {
+            for (var attempt = 0; attempt < 8; attempt++) {
+              var drawn = dealNext(stillKey, 1, avoid)[0] || ""
+              if (!drawn) break
+              if (isVideoPath(drawn) || avoid.indexOf(drawn) !== -1) continue
+              picks[name] = drawn
+              break
+            }
+          }
+        }
         continue
       }
       var key = poolKeyFor(name)
@@ -588,7 +609,7 @@ Item {
     var picks = pickForScreens()
     var empty = true
     for (var k in picks) { empty = false; break }
-    if (empty) return
+    if (empty) { hweReconcilePending = false; return }
     applyPerScreen(picks, instant === true)
     syncCurrentLink(picks)
     topUpQueues(picks)
@@ -708,6 +729,15 @@ Item {
   // suspend state for each must track its own call.
   property var hweQueue: []
   property var hwePending: null
+
+  // Fix 4: set by configReload when a display's mode changed, consumed by
+  // applyPerScreen. A mode change is the one moment the normal
+  // syncHweForPicks skip is wrong: the new picks must be reconciled
+  // against HWE without assuming an unchanged video is still playing.
+  property bool hweReconcilePending: false
+
+  // Last-seen mode per display, for modesChanged() below.
+  property var lastModes: ({})
 
   function hweEnqueue(cmd, output, path) {
     hweQueue = hweQueue.concat([{ cmd: cmd, output: String(output), path: String(path || "") }])
@@ -861,6 +891,7 @@ Item {
       incomingMap = ({})
       oldMap = ({})
       revealProgress = 1
+      maybeClearGlobalSuspend()
       return
     }
 
@@ -869,6 +900,7 @@ Item {
     incomingMap = nextIncoming
     revealProgress = 0
     revealArmTimeout.restart()
+    maybeClearGlobalSuspend()
   }
 
   // For each dealt pick: video → `hwe set` + suspend that output (now, so
@@ -893,8 +925,53 @@ Item {
     }
   }
 
+  // Fix 4: mode-change reconcile. Same decisions as syncHweForPicks, but
+  // WITHOUT the unchanged-video skip: on a mode change a video pick must
+  // be re-asserted with `hwe set` rather than assumed still playing, and
+  // a still pick on a suspended output must stop HWE. The skip stays in
+  // syncHweForPicks for the ordinary shuffle path, where it avoids
+  // redundant stop/set churn on unchanged picks. Runs only when
+  // hweReconcilePending was set by a mode change (see configReload);
+  // applyPerScreen consumes the flag.
+  function reconcileHweForPicks(picks) {
+    for (var name in picks) {
+      var p = String(picks[name] || "")
+      if (!p) continue
+      if (isVideoPath(p)) {
+        setSuspendedOutput(name, true)
+        hweEnqueue("set", name, p)
+      } else if (suspendedOutputs[name]) {
+        hweEnqueue("stop", name, "")
+      }
+    }
+    maybeClearGlobalSuspend()
+  }
+
+  // Fix 5: clear the global suspend ourselves when Wallcraft's own state
+  // says nothing is video-suspended, instead of waiting on HWE's
+  // switch_to_shell — which never arrives if the daemon already dropped
+  // its entries, crashed, or restarted. Guarded twice: the per-output
+  // map must be empty AND no video may be showing or incoming anywhere,
+  // so a genuine video load, where HWE still owns the desktop, is never
+  // fought. Called whenever suspendedOutputs changes, when a transition
+  // commits, and at the end of a reconcile.
+  function maybeClearGlobalSuspend() {
+    if (!suspended) return
+    for (var k in suspendedOutputs) return
+    var names = screenNames()
+    for (var i = 0; i < names.length; i++) {
+      if (isVideoPath(displayedMap[names[i]] || "") || isVideoPath(incomingMap[names[i]] || "")) return
+    }
+    suspended = false
+  }
+
   function applyPerScreen(picks, instant) {
-    syncHweForPicks(picks)
+    if (hweReconcilePending) {
+      hweReconcilePending = false
+      reconcileHweForPicks(picks)
+    } else {
+      syncHweForPicks(picks)
+    }
     var names = screenNames()
     var nextOld = ({})
     var changed = false
@@ -944,6 +1021,7 @@ Item {
     if (value === true || value === "true") next[String(output)] = true
     else delete next[String(output)]
     suspendedOutputs = next
+    maybeClearGlobalSuspend()
   }
 
   // ----------------------------------------------------------- theme colors
@@ -1207,6 +1285,11 @@ Item {
       root.baseReady = ({})
       root.finishingTransition = true
       root.revealProgress = 1
+      // The commit point: displayedMap now holds the new picks, so the
+      // Fix 5 guard can finally see that no video is showing (during the
+      // transition it still held the old video). Clears a stuck global
+      // suspend once the last video's stop has landed.
+      root.maybeClearGlobalSuspend()
     }
   }
 
@@ -1218,11 +1301,33 @@ Item {
   onFolderChanged: configReload.restart()
   onPerDisplayChanged: if (hasFolder()) shuffle(false)
 
+  // Fix 4: true when any display's mode differs from the last snapshot,
+  // and the snapshot is always advanced, so a mode change is reported
+  // exactly once — at the first config reload after the edit. Folder,
+  // scaling and recursive edits do not set the reconcile flag. The first
+  // call reports a change (empty snapshot); at startup nothing is
+  // displayed yet, so the reconcile it triggers is identical to a
+  // normal sync.
+  function modesChanged() {
+    var names = screenNames()
+    var changed = false
+    var next = ({})
+    for (var i = 0; i < names.length; i++) {
+      var m = configFor(names[i]).mode
+      next[names[i]] = m
+      if (lastModes[names[i]] !== m) changed = true
+    }
+    lastModes = next
+    return changed
+  }
+
   Timer {
     id: configReload
     interval: 250
     repeat: false
     onTriggered: {
+      var modeChanged = root.modesChanged()
+      if (modeChanged && root.hasFolder()) root.hweReconcilePending = true
       root.poolLoaded = false
       if (root.hasFolder()) root.rescan()
       else root.refreshBackground()
