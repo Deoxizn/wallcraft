@@ -763,6 +763,38 @@ Panel {
             width: previewColumn.width
             spacing: Style.space(8)
 
+            // Video rows show a cached first-frame thumbnail, same as the
+            // picker grid: a plain Image cannot decode video, so a video
+            // in "Next Images" showed blank. bin/wallcraft-video-thumb
+            // prints the cached thumbnail path (generating it on first
+            // sight) or nothing on failure, and the row stays blank
+            // exactly as before.
+            readonly property bool isVideo: root.isVideoPath(modelData.path)
+            property string previewThumbSource: ""
+            property string previewThumbRequestedFor: ""
+
+            // The Repeater rebinds delegates when nextEntries changes, so
+            // a video row can be rebound to a different file while its
+            // thumbnail process is still running. Resetting here keeps
+            // the old thumbnail off the new row, and the script prints
+            // the source path alongside the thumbnail so a late result
+            // for the old file is discarded rather than applied.
+            onModelDataChanged: {
+              previewThumbSource = ""
+              previewThumbRequestedFor = ""
+              requestPreviewThumb()
+            }
+
+            Component.onCompleted: requestPreviewThumb()
+
+            function requestPreviewThumb() {
+              if (!isVideo || previewThumbRequestedFor === String(modelData.path)) return
+              previewThumbRequestedFor = String(modelData.path)
+              if (previewThumbProc.running) previewThumbProc.running = false
+              previewThumbProc.command = ["bash", root.videoThumbScript, String(modelData.path)]
+              previewThumbProc.running = true
+            }
+
             // Decoded at thumbnail size, not full resolution: a 4K wallpaper
             // decoded to fill 90 pixels would cost tens of megabytes to draw
             // something the size of a postage stamp.
@@ -774,11 +806,22 @@ Panel {
 
               Image {
                 anchors.fill: parent
-                source: Util.fileUrl(entry.modelData.path)
+                source: previewThumbSource !== "" ? Util.fileUrl(previewThumbSource) : (isVideo ? "" : Util.fileUrl(entry.modelData.path))
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 cache: true
                 sourceSize.width: 240
+              }
+            }
+
+            Process {
+              id: previewThumbProc
+              stdout: StdioCollector {
+                waitForEnd: true
+                onStreamFinished: {
+                  var parts = String(text || "").trim().split("\t")
+                  if (parts.length === 2 && parts[1] === String(modelData.path)) previewThumbSource = parts[0]
+                }
               }
             }
 

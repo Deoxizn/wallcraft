@@ -134,6 +134,33 @@ test('picker video cells use a cached first-frame thumbnail, not a text fallback
   assert.match(widget, /onModelDataChanged: \{[^}]*thumbSource = ""[^}]*requestThumb\(\)[^}]*\}/);
 });
 
+test('preview "Next Images" video entries use a cached first-frame thumbnail', () => {
+  // Regression (2026-12-08): the hover preview showed video entries blank
+  // because its card used a plain Image, which cannot decode video. Video
+  // rows now go through bin/wallcraft-video-thumb like the picker grid,
+  // and the row stays blank on failure exactly as before.
+  const widget = readFileSync(new URL('../BarWidget.qml', import.meta.url), 'utf8');
+  const start = widget.indexOf('model: root.nextEntries');
+  const end = widget.indexOf('middle click to change to next image', start);
+  assert.ok(start !== -1 && end !== -1, 'preview card Repeater exists');
+  const preview = widget.slice(start, end);
+  assert.match(preview, /readonly property bool isVideo: root\.isVideoPath\(modelData\.path\)/);
+  assert.match(preview, /function requestPreviewThumb\(\)/);
+  assert.match(preview, /previewThumbProc\.command = \["bash", root\.videoThumbScript, String\(modelData\.path\)\]/);
+  // The thumbnail is only applied when the script's output still belongs
+  // to the row that asked: the Repeater rebinds delegates when nextEntries
+  // changes, and a late result for the old file must not land on the new row.
+  assert.match(preview, /if \(parts\.length === 2 && parts\[1\] === String\(modelData\.path\)\) previewThumbSource = parts\[0\]/);
+  // Video rows show the thumbnail when ready, blank while generating;
+  // stills decode directly as before.
+  assert.match(preview, /source: previewThumbSource !== "" \? Util\.fileUrl\(previewThumbSource\) : \(isVideo \? "" : Util\.fileUrl\(entry\.modelData\.path\)\)/);
+  // Rebound rows reset instead of carrying the old thumbnail over.
+  assert.match(preview, /onModelDataChanged: \{[^}]*previewThumbSource = ""[^}]*requestPreviewThumb\(\)[^}]*\}/);
+  // No text fallback: a Text block in the preview broke the wallpaper
+  // list before (bb03cc5e), and the thumbnail path stays blank on failure.
+  assert.doesNotMatch(preview, /▶/);
+});
+
 test('syncCurrentLink never writes a video path to the background symlink', () => {
   // Regression (live test, 2026-12-08): Wallcraft pointing the state
   // symlink at a video made HWE's daemon watch fire a global load that

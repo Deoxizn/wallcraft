@@ -25,7 +25,8 @@ desktop theme can follow along.
   video `.mp4` `.m4v` `.mov` `.webm` `.mkv` `.avi` when HWE is installed.
 - **Video wallpapers** — one muted, looping video per display via
   [HWE](https://github.com/Deoxizn/hwe). Video cells in the picker show a
-  cached first-frame thumbnail; thumbnails live under
+  cached first-frame thumbnail, and so do the video rows in the hover
+  preview's Next Images list; thumbnails live under
   `~/.local/state/hexciri/wallcraft/thumbs/` and regenerate when the video
   changes.
 - **Skips files it can't decode** and re-deals that display.
