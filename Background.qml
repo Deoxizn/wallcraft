@@ -691,6 +691,79 @@ Item {
     if (autoTheme) requestTheme(primaryPick(picks))
   }
 
+  // Deal a still for one display, skipping videos. Returns "" when the
+  // pool cannot supply one (dry, or all-video): the caller keeps the
+  // current pick rather than swapping in another video it cannot show.
+  // Same 8-attempt bound as the single-mode fallback in pickForScreens,
+  // for the same reason: a video-heavy pool costs a few queue positions,
+  // never a repeat.
+  function dealStill(name, avoid) {
+    var key = poolKeyFor(name)
+    if (key === "" || !usablePoolFor(key).length) return ""
+    var avoidList = Array.isArray(avoid) ? avoid : (avoid ? [avoid] : [])
+    for (var attempt = 0; attempt < 8; attempt++) {
+      var drawn = dealNext(key, 1, avoidList)[0] || ""
+      if (!drawn) return ""
+      if (isVideoPath(drawn)) continue
+      if (avoidList.indexOf(drawn) !== -1) continue
+      return drawn
+    }
+    return ""
+  }
+
+  // Put a still back on the given displays, instantly. Displays whose pool
+  // cannot supply a still keep their current pick. Every other display
+  // keeps what it is showing: picks are built for all screens because
+  // applyPerScreen replaces the whole displayed map.
+  // `forceShow` also clears the per-output suspend outright, for the paths
+  // where HWE cannot be asked to stop (daemon down, entry already gone):
+  // there is no video left to protect, and waiting on a stop that will
+  // never succeed is what left the screen black. A stop that later
+  // succeeds anyway is harmless (it clears an already-clear suspend).
+  function showStillsFor(outputs, forceShow) {
+    if (!hasFolder()) return
+    var names = screenNames()
+    var picks = ({})
+    var any = false
+    for (var i = 0; i < names.length; i++) {
+      var n = names[i]
+      if (outputs.indexOf(n) === -1) {
+        picks[n] = String(displayedMap[n] || incomingMap[n] || "")
+        continue
+      }
+      var cur = String(displayedMap[n] || incomingMap[n] || "")
+      if (!isVideoPath(cur)) {
+        picks[n] = cur
+        continue
+      }
+      var still = dealStill(n, [cur])
+      if (still) { picks[n] = still; any = true }
+      else picks[n] = cur
+    }
+    if (!any) {
+      // Nothing to show. Still clear the suspend on still-holding
+      // outputs, so a dropped video does not keep hiding a picture that
+      // is already there. Video-holding outputs stay suspended; there is
+      // nothing to put in front of them yet, and the poll retries.
+      if (forceShow) {
+        for (var j = 0; j < outputs.length; j++) {
+          var o = outputs[j]
+          if (!isVideoPath(displayedMap[o] || incomingMap[o] || "")) setSuspendedOutput(o, false)
+        }
+        maybeClearGlobalSuspend()
+      }
+      return
+    }
+    applyPerScreen(picks, true)
+    syncCurrentLink(picks)
+    topUpQueues(picks)
+    if (autoTheme) requestTheme(primaryPick(picks))
+    if (forceShow) {
+      for (var k = 0; k < outputs.length; k++) setSuspendedOutput(outputs[k], false)
+      maybeClearGlobalSuspend()
+    }
+  }
+
   // The lock screen and `hexciri theme bg current` both read the state
   // symlink, so keep it pointed at something we are actually showing.
   // A video primary is never written here: when Wallcraft points the link
@@ -736,6 +809,11 @@ Item {
   // against HWE without assuming an unchanged video is still playing.
   property bool hweReconcilePending: false
 
+  // Fix 6: consecutive `hwe status` ticks that could not be read (daemon
+  // unreachable, unparseable reply). Three in a row means the daemon is
+  // down rather than racing a restart.
+  property int hweStatusFailures: 0
+
   // Last-seen mode per display, for modesChanged() below.
   property var lastModes: ({})
 
@@ -766,12 +844,14 @@ Item {
           // stop success: show this output again, Wallcraft owns it.
           if (job.cmd === "stop") root.setSuspendedOutput(job.output, false)
         } else if (job.cmd === "set") {
-          // set failure: revert the optimistic suspend. The output goes back
-          // to showing the background colour (the base Loader never decodes
-          // a video path, section 3a) until the next shuffle retries it.
-          // The path is NOT marked bad: the video is fine, HWE is not.
-          console.warn("wallcraft: hwe set failed for " + job.output + " (" + job.path + "), exit " + code + " — leaving wallpaper visible")
+          // set failure: revert the optimistic suspend. The base Loader
+          // never decodes a video path, so leaving the video displayed
+          // is a black screen until the next shuffle retries it. Deal a
+          // still now instead; the video is NOT marked bad (it is fine,
+          // HWE is not) and stays in the pool for the next shuffle.
+          console.warn("wallcraft: hwe set failed for " + job.output + " (" + job.path + "), exit " + code + " — showing a still instead")
           root.setSuspendedOutput(job.output, false)
+          root.showStillsFor([job.output], false)
         } else {
           // stop failure: HWE is still playing the old video there, so keep
           // the output suspended rather than drawing a still over it.
@@ -779,6 +859,42 @@ Item {
         }
       }
       root.drainHwe()
+    }
+  }
+
+  // Fix 6: reconcile suspended outputs against `hwe status`.
+  //
+  // `hwe set` returns as soon as the daemon accepts the load, not when the
+  // video's first frame lands. A load that never becomes ready is dropped
+  // by the daemon at its 5s deadline, and a daemon or renderer restart
+  // drops every entry -- but Wallcraft only ever learned about HWE through
+  // the exit code of its own set/stop calls, so a dropped entry left the
+  // output suspended with a panel that cannot draw a video path: a black
+  // screen until a later shuffle happened to deal it a still whose stop
+  // succeeded. The daemon's own contract is that the entry disappearing
+  // from `hwe status` is the driver's signal to unsuspend that output, so
+  // poll it while anything is suspended and put a still back where the
+  // video went. If the daemon itself is unreachable for three ticks
+  // running it is down, not racing, and there is no video left to
+  // protect: show the stills instead of black. Only runs while something
+  // is suspended, so a still-only desktop never spawns the poll at all.
+  Timer {
+    id: hweReconcileTimer
+    interval: 5000
+    repeat: true
+    running: root.suspended || Object.keys(root.suspendedOutputs).length > 0
+    onTriggered: if (!hweStatusProc.running) hweStatusProc.running = true
+  }
+
+  Process {
+    id: hweStatusProc
+    command: ["hwe", "status"]
+    stdout: StdioCollector { id: hweStatusOut; waitForEnd: true }
+    // onExited fires for a failed spawn too (Quickshell reports it the
+    // same way as exit 127), so an unreachable daemon still counts as a
+    // failed tick rather than stalling the poll.
+    onExited: function(code, status) {
+      root.reconcileHweStatus(code, hweStatusOut.text)
     }
   }
 
@@ -963,6 +1079,61 @@ Item {
       if (isVideoPath(displayedMap[names[i]] || "") || isVideoPath(incomingMap[names[i]] || "")) return
     }
     suspended = false
+  }
+
+  // Fix 6, verdict: one `hwe status` tick. An entry still present for an
+  // output means the daemon owns it -- a pending load is within its
+  // deadline, a ready one is playing -- so it is left alone. An entry
+  // that is gone means the daemon dropped the video and the output is a
+  // black screen: put a still back. A tick that cannot be read at all
+  // (daemon unreachable, unparseable reply) is not a verdict on any one
+  // output, just a failed tick; three in a row is the daemon-down path.
+  function reconcileHweStatus(code, text) {
+    var data = null
+    try { data = JSON.parse(String(text || "")) } catch (e) { data = null }
+    if (code !== 0 || !data || !Array.isArray(data.output_media)) {
+      hweStatusFailures += 1
+      if (hweStatusFailures >= 3) {
+        hweStatusFailures = 0
+        reconcileHweDown()
+      }
+      return
+    }
+    hweStatusFailures = 0
+    var byOutput = ({})
+    for (var i = 0; i < data.output_media.length; i++) {
+      var e = data.output_media[i]
+      if (e && e.output) byOutput[String(e.output)] = e
+    }
+    var names = screenNames()
+    var dropped = []
+    for (var n = 0; n < names.length; n++) {
+      var name = names[n]
+      if (!suspendedOutputs[name]) continue
+      if (byOutput[name]) continue
+      dropped.push(name)
+    }
+    if (dropped.length) {
+      console.warn("wallcraft: HWE dropped video on " + dropped.join(", ") + " — showing a still instead")
+      showStillsFor(dropped, true)
+    }
+    // A global suspend with nothing video-suspended and no video showing
+    // is stuck; the poll is the trigger Fix 5 was missing for it.
+    maybeClearGlobalSuspend()
+  }
+
+  // Fix 6, daemon down: the daemon cannot be playing anything Wallcraft
+  // needs to protect (a restart drops every entry; an orphaned renderer
+  // is covered by the still panel mapping on top). Show stills.
+  function reconcileHweDown() {
+    var names = screenNames()
+    var suspended = []
+    for (var i = 0; i < names.length; i++) {
+      if (suspendedOutputs[names[i]]) suspended.push(names[i])
+    }
+    if (!suspended.length && !root.suspended) return
+    console.warn("wallcraft: HWE daemon unreachable — showing stills instead of black")
+    showStillsFor(suspended, true)
   }
 
   function applyPerScreen(picks, instant) {
