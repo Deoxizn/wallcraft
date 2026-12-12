@@ -538,3 +538,68 @@ test('mode switch to Single never pins a video', () => {
   assert.match(widget, /if \(shown !== "" && !root\.isVideoPath\(shown\)\) changes\.pinned = shown/);
   assert.match(widget, /visible: root\.current\.mode === "single" && root\.current\.pinned === "" && root\.currentShown\(\) !== "" && !root\.isVideoPath\(root\.currentShown\(\)\)/);
 });
+
+// --- Stretch fit mode -------------------------------------------------------
+
+function qmlDeclaration(file, name) {
+  const source = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+  const m = source.match(new RegExp('  function ' + name + '\\([^]*?\\n  \\}'));
+  assert.ok(m, file + ' defines ' + name);
+  return m[0];
+}
+
+function backgroundConfigContext(displayConfig, perDisplayConfig) {
+  const ctx = {
+    displayConfig,
+    perDisplayConfig,
+    setting: (_key, fallback) => fallback,
+    expandHome: (p) => p,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(qmlDeclaration('Background.qml', 'rawConfigFor') + '\n'
+    + qmlDeclaration('Background.qml', 'configFor'), ctx);
+  return ctx;
+}
+
+test('a saved Stretch fit loads and an unknown fit falls back to Zoom', () => {
+  assert.equal(backgroundConfigContext({ all: { folder: '/w', scaling: 'stretch' } }, false).configFor('DP-4').scaling, 'stretch');
+  assert.equal(backgroundConfigContext({ all: { folder: '/w', scaling: 'fitWidth' } }, false).configFor('DP-4').scaling, 'fitWidth');
+  assert.equal(backgroundConfigContext({ all: { folder: '/w', scaling: 'not-a-mode' } }, false).configFor('DP-4').scaling, 'zoom');
+});
+
+test('Stretch resolves to the whole box, discarding aspect', () => {
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(qmlDeclaration('Background.qml', 'scaledW') + '\n'
+    + qmlDeclaration('Background.qml', 'scaledH'), ctx);
+  assert.equal(ctx.scaledW('stretch', 100, 50, 400, 300), 400);
+  assert.equal(ctx.scaledH('stretch', 100, 50, 400, 300), 300);
+  // The single-axis fits keep their aspect-correct math.
+  assert.equal(ctx.scaledW('fitHeight', 100, 50, 400, 300), 600);
+  assert.equal(ctx.scaledH('fitWidth', 100, 50, 400, 300), 200);
+});
+
+test('Stretch is offered beside the other fit modes', () => {
+  const widget = readFileSync(new URL('../BarWidget.qml', import.meta.url), 'utf8');
+  const block = widget.match(/readonly property var scalingOptions: (\[[^]*?\n  \])/);
+  assert.ok(block, 'BarWidget.qml defines scalingOptions');
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext('var scalingOptions = ' + block[1] + ';\n'
+    + qmlDeclaration('BarWidget.qml', 'scalingLabels') + '\n'
+    + qmlDeclaration('BarWidget.qml', 'scalingLabelFor') + '\n'
+    + qmlDeclaration('BarWidget.qml', 'scalingKeyFor'), ctx);
+  assert.ok(ctx.scalingLabels().includes('Stretch'));
+  assert.equal(ctx.scalingLabelFor('stretch'), 'Stretch');
+  assert.equal(ctx.scalingKeyFor('Stretch'), 'stretch');
+});
+
+test('Stretch persists per display with the existing fit setting', () => {
+  const ctx = wallcraftContext({
+    'DP-4': { folder: '/w', recursive: true, mode: 'shuffle', pinned: '', scaling: 'zoom' },
+  }, 'DP-4', {});
+  ctx.persistDisplay('scaling', 'stretch');
+  ctx.drainSaves();
+  assert.equal(ctx.shellJson.displayConfig['DP-4'].scaling, 'stretch');
+  assert.equal(ctx.configFor('DP-4').scaling, 'stretch');
+});

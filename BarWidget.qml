@@ -3,6 +3,7 @@ import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Bar icon + settings panel for the folder-backed background service.
@@ -73,7 +74,7 @@ Panel {
       recursive: pick("recursive", setting("recursive", true)) === true,
       mode: mode === "single" ? "single" : "shuffle",
       pinned: String(pick("pinned", "")),
-      scaling: ["zoom", "fitHeight", "fitWidth", "actual"].indexOf(scaling) !== -1 ? scaling : "zoom"
+      scaling: ["zoom", "fitHeight", "fitWidth", "stretch", "actual"].indexOf(scaling) !== -1 ? scaling : "zoom"
     }
   }
 
@@ -167,6 +168,7 @@ Panel {
     { key: "zoom", label: "Zoom" },
     { key: "fitHeight", label: "Fit ↕" },
     { key: "fitWidth", label: "Fit ↔" },
+    { key: "stretch", label: "Stretch" },
     { key: "actual", label: "Actual" }
   ]
 
@@ -300,7 +302,7 @@ Panel {
     return primaryDisplay === "" ? autoDisplayLabel : primaryDisplay
   }
 
-  readonly property color fg: bar ? bar.foreground : Color.foreground
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property string fontFamily: Style.font.family
 
   property int poolSize: -1
@@ -711,14 +713,14 @@ Panel {
     BorderSurface {
       id: previewCard
 
-      readonly property color text: Color.tooltip.text
-      readonly property color dim: Qt.darker(Color.tooltip.text, 1.5)
+      readonly property color text: Commons.Color.tooltip.text
+      readonly property color dim: Qt.darker(Commons.Color.tooltip.text, 1.5)
 
       implicitWidth: previewColumn.width + contentLeftInset + contentRightInset
       implicitHeight: previewColumn.implicitHeight + contentTopInset + contentBottomInset
       padding: Style.space(10)
-      color: Color.tooltip.background
-      borderSpec: Border.surfaceSpec("tooltip", "border", Color.tooltip.border, 1)
+      color: Commons.Color.tooltip.background
+      borderSpec: Border.surfaceSpec("tooltip", "border", Commons.Color.tooltip.border, 1)
       radius: Style.cornerRadius
 
       Column {
@@ -1011,7 +1013,7 @@ Panel {
             visible: root.pickerError !== ""
             width: parent.width
             text: root.pickerError
-            color: Color.urgent
+            color: Commons.Color.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
@@ -1284,7 +1286,7 @@ Panel {
                     anchors.fill: parent
                     color: "transparent"
                     border.width: Style.normalBorderWidth * 2
-                    border.color: Color.accent
+                    border.color: Commons.Color.accent
                     visible: root.current.pinned === modelData
                   }
                 }
@@ -1364,7 +1366,7 @@ Panel {
             visible: root.current.mode === "single" && root.pickerImages.length === 0 && root.current.folder !== ""
             width: parent.width
             text: "No thumbnails loaded — check the folder path, then press Rescan. A blank grid used to be the only sign anything was wrong."
-            color: Color.urgent
+            color: Commons.Color.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap
@@ -1395,6 +1397,16 @@ Panel {
             foreground: root.fg
             fontFamily: root.fontFamily
             onChanged: function(v) { root.persistDisplay("scaling", root.scalingKeyFor(v)) }
+          }
+
+          Text {
+            visible: root.current.scaling === "stretch"
+            width: parent.width
+            text: "Images and GIFs fill the screen exactly. Video wallpapers keep HWE's aspect fit for now."
+            color: Qt.darker(root.fg, 1.5)
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
           }
         }
 
@@ -1470,7 +1482,7 @@ Panel {
             visible: root.matugenPresent === 0
             width: parent.width
             text: "matugen is not installed — run: sudo pacman -S matugen"
-            color: Color.urgent
+            color: Commons.Color.urgent
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
             wrapMode: Text.WordWrap

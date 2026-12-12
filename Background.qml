@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Cloned from hexciri.background and extended with folder mode.
@@ -111,7 +112,7 @@ Item {
       recursive: pick("recursive", setting("recursive", true)) === true,
       mode: mode === "single" ? "single" : "shuffle",
       pinned: expandHome(String(pick("pinned", "")).trim()),
-      scaling: ["zoom", "fitHeight", "fitWidth", "actual"].indexOf(scaling) !== -1 ? scaling : "zoom"
+      scaling: ["zoom", "fitHeight", "fitWidth", "stretch", "actual"].indexOf(scaling) !== -1 ? scaling : "zoom"
     }
   }
 
@@ -131,9 +132,10 @@ Item {
   // ------------------------------------------------------------------ scaling
   //
   // Only "zoom" maps onto a QML fillMode. Fitting a single axis needs the
-  // image's natural size, so the other three are resolved to an explicit size
+  // image's natural size, so the other modes are resolved to an explicit size
   // here and drawn with fillMode Stretch -- exact dimensions, aspect already
-  // correct. Before the image has loaded its natural size reads as 0, so the
+  // correct. "stretch" is the deliberate exception: it wants the box exactly,
+  // aspect discarded, which the same Stretch fill gives with box dimensions. Before the image has loaded its natural size reads as 0, so the
   // box is returned and the picture simply fills until it knows better.
   function scaledW(mode, natW, natH, boxW, boxH) {
     if (natW <= 0 || natH <= 0) return boxW
@@ -1207,8 +1209,8 @@ Item {
   function applyPendingTheme() {
     if (pendingThemeVersion < 0) return
     pendingThemeFallbackTimer.stop()
-    Color.loadColors(pendingColorsRaw)
-    Color.loadShell(pendingShellRaw)
+    Commons.Color.loadColors(pendingColorsRaw)
+    Commons.Color.loadShell(pendingShellRaw)
     Style.scheduleRefresh()
     pendingThemeVersion = -1
     pendingColorsRaw = ""
@@ -1541,7 +1543,7 @@ Item {
       // Zoom covers the screen, so it keeps the transparency it always had.
       // The fitting modes deliberately do not cover it, and the bars they
       // leave should read as part of the theme rather than as a hole.
-      color: panel.scaling === "zoom" ? "transparent" : Color.background
+      color: panel.scaling === "zoom" ? "transparent" : Commons.Color.background
       // Keep render updates enabled. The background layer has been observed to
       // lose its committed buffer while parked with updatesEnabled=false,
       // leaving a black desktop until hexciri-shell is restarted.
@@ -1564,7 +1566,7 @@ Item {
       exclusionMode: ExclusionMode.Ignore
 
       // Centred with an explicit size rather than anchored to fill: three of
-      // the four scaling modes need a size the box cannot express. Anything
+      // the scaling modes need a size the box cannot express. Anything
       // larger than the screen is cropped by the layer surface, which is what
       // "zoom" and an oversized "actual" both want.
       // Plain Image decodes one static frame and stops: a GIF wallpaper
