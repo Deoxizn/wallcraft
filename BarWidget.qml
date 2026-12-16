@@ -74,7 +74,8 @@ Panel {
       recursive: pick("recursive", setting("recursive", true)) === true,
       mode: mode === "single" ? "single" : "shuffle",
       pinned: String(pick("pinned", "")),
-      scaling: ["zoom", "fitHeight", "fitWidth", "stretch", "actual"].indexOf(scaling) !== -1 ? scaling : "zoom"
+      scaling: ["zoom", "fitHeight", "fitWidth", "stretch", "actual"].indexOf(scaling) !== -1 ? scaling : "zoom",
+      locked: pick("locked", false) === true
     }
   }
 
@@ -1397,6 +1398,16 @@ Panel {
             foreground: root.fg
             fontFamily: root.fontFamily
             onChanged: function(v) { root.persistDisplay("scaling", root.scalingKeyFor(v)) }
+          }
+
+          Toggle {
+            width: parent.width
+            label: "Lock image"
+            description: "Shuffle leaves this display alone."
+            checked: root.current.locked === true
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            onClicked: root.persistDisplay("locked", !(root.current.locked === true))
           }
 
         }

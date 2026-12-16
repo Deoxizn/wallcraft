@@ -611,3 +611,8 @@ test('fit modes map to the names HWE accepts', () => {
   for (const key of ['zoom', 'stretch', 'actual']) assert.equal(hweFitFor(key), key);
   assert.equal(hweFitFor('not-a-mode'), 'zoom');
 });
+
+test('a locked display keeps its setting', () => {
+  assert.equal(backgroundConfigContext({ all: { folder: '/w', locked: true } }, false).configFor('DP-4').locked, true);
+  assert.equal(backgroundConfigContext({ all: { folder: '/w' } }, false).configFor('DP-4').locked, false);
+});

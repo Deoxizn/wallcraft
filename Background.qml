@@ -85,7 +85,7 @@ Item {
   readonly property string displayConfigKey: JSON.stringify(displayConfig)
 
   readonly property var defaultDisplayConfig: ({
-    folder: "", recursive: true, mode: "shuffle", pinned: "", scaling: "zoom"
+    folder: "", recursive: true, mode: "shuffle", pinned: "", scaling: "zoom", locked: false
   })
 
   function rawConfigFor(name) {
@@ -112,7 +112,8 @@ Item {
       recursive: pick("recursive", setting("recursive", true)) === true,
       mode: mode === "single" ? "single" : "shuffle",
       pinned: expandHome(String(pick("pinned", "")).trim()),
-      scaling: ["zoom", "fitHeight", "fitWidth", "stretch", "actual"].indexOf(scaling) !== -1 ? scaling : "zoom"
+      scaling: ["zoom", "fitHeight", "fitWidth", "stretch", "actual"].indexOf(scaling) !== -1 ? scaling : "zoom",
+      locked: pick("locked", false) === true
     }
   }
 
@@ -549,6 +550,8 @@ Item {
     for (var i = 0; i < names.length; i++) {
       var name = names[i]
       var cfg = configFor(name)
+      // A locked display keeps what it shows and is left out of the deal.
+      if (cfg.locked && displayedMap[name]) { picks[name] = displayedMap[name]; continue }
       if (cfg.mode === "single") {
         if (cfg.pinned !== "") picks[name] = cfg.pinned
         // No pin saved yet (the pre-fix shuffle-then-single workflow never
