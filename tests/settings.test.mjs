@@ -603,3 +603,11 @@ test('Stretch persists per display with the existing fit setting', () => {
   assert.equal(ctx.shellJson.displayConfig['DP-4'].scaling, 'stretch');
   assert.equal(ctx.configFor('DP-4').scaling, 'stretch');
 });
+
+test('fit modes map to the names HWE accepts', () => {
+  const hweFitFor = qmlFunction('Background.qml', 'hweFitFor');
+  assert.equal(hweFitFor('fitHeight'), 'fill-vertical');
+  assert.equal(hweFitFor('fitWidth'), 'fill-horizontal');
+  for (const key of ['zoom', 'stretch', 'actual']) assert.equal(hweFitFor(key), key);
+  assert.equal(hweFitFor('not-a-mode'), 'zoom');
+});

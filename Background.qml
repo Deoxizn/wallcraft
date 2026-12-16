@@ -818,6 +818,15 @@ Item {
 
   // Last-seen mode per display, for modesChanged() below.
   property var lastModes: ({})
+  property var lastScalings: ({})
+
+  // HWE's fit names. The panel stores fitHeight/fitWidth; HWE calls them
+  // fill-vertical/fill-horizontal.
+  function hweFitFor(scaling) {
+    if (scaling === "fitHeight") return "fill-vertical"
+    if (scaling === "fitWidth") return "fill-horizontal"
+    return ["zoom", "stretch", "actual"].indexOf(scaling) !== -1 ? scaling : "zoom"
+  }
 
   function hweEnqueue(cmd, output, path) {
     hweQueue = hweQueue.concat([{ cmd: cmd, output: String(output), path: String(path || "") }])
@@ -829,7 +838,8 @@ Item {
     hwePending = hweQueue[0]
     hweQueue = hweQueue.slice(1)
     if (hwePending.cmd === "set")
-      hweProc.command = ["hwe", "set", hwePending.output, hwePending.path]
+      hweProc.command = ["hwe", "set", hwePending.output, hwePending.path,
+        hweFitFor(root.configFor(hwePending.output).scaling)]
     else
       hweProc.command = ["hwe", "stop", hwePending.output]
     hweProc.running = true
@@ -1500,7 +1510,15 @@ Item {
     repeat: false
     onTriggered: {
       var modeChanged = root.modesChanged()
-      if (modeChanged && root.hasFolder()) root.hweReconcilePending = true
+      // A fit change on an output already showing video must re-assert hwe set.
+      var scalingChanged = false
+      var names = root.screenNames()
+      for (var i = 0; i < names.length; i++) {
+        var sc = String(root.configFor(names[i]).scaling)
+        if (root.lastScalings[names[i]] !== undefined && root.lastScalings[names[i]] !== sc) scalingChanged = true
+        root.lastScalings[names[i]] = sc
+      }
+      if ((modeChanged || scalingChanged) && root.hasFolder()) root.hweReconcilePending = true
       root.poolLoaded = false
       if (root.hasFolder()) root.rescan()
       else root.refreshBackground()

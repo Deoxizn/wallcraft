@@ -1399,15 +1399,6 @@ Panel {
             onChanged: function(v) { root.persistDisplay("scaling", root.scalingKeyFor(v)) }
           }
 
-          Text {
-            visible: root.current.scaling === "stretch"
-            width: parent.width
-            text: "Images and GIFs fill the screen exactly. Video wallpapers keep HWE's aspect fit for now."
-            color: Qt.darker(root.fg, 1.5)
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-          }
         }
 
         // ══════════════════════════════════════════════════════ shuffling
