@@ -831,8 +831,18 @@ Item {
     return ["zoom", "stretch", "actual"].indexOf(scaling) !== -1 ? scaling : "zoom"
   }
 
+  // Rapid manual shuffling can queue several loads for one output before the
+  // first starts. Only the newest set matters, so it replaces an older queued
+  // set for the same output; stops keep their order.
   function hweEnqueue(cmd, output, path) {
-    hweQueue = hweQueue.concat([{ cmd: cmd, output: String(output), path: String(path || "") }])
+    var job = { cmd: cmd, output: String(output), path: String(path || "") }
+    var next = []
+    for (var i = 0; i < hweQueue.length; i++) {
+      if (cmd === "set" && hweQueue[i].cmd === "set" && hweQueue[i].output === job.output) continue
+      next.push(hweQueue[i])
+    }
+    next.push(job)
+    hweQueue = next
     drainHwe()
   }
 

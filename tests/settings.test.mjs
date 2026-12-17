@@ -616,3 +616,19 @@ test('a locked display keeps its setting', () => {
   assert.equal(backgroundConfigContext({ all: { folder: '/w', locked: true } }, false).configFor('DP-4').locked, true);
   assert.equal(backgroundConfigContext({ all: { folder: '/w' } }, false).configFor('DP-4').locked, false);
 });
+
+test('rapid video sets for one output coalesce to the newest', () => {
+  const ctx = { hweQueue: [], drainHwe() {} };
+  vm.createContext(ctx);
+  vm.runInContext(qmlDeclaration('Background.qml', 'hweEnqueue'), ctx);
+  ctx.hweEnqueue('set', 'DP-4', '/a.mp4');
+  ctx.hweEnqueue('set', 'DP-4', '/b.mp4');
+  ctx.hweEnqueue('stop', 'DP-4', '');
+  ctx.hweEnqueue('set', 'HDMI-A-2', '/c.mp4');
+  // Objects made in the vm context have their own prototypes; compare data.
+  assert.equal(JSON.stringify(ctx.hweQueue), JSON.stringify([
+    { cmd: 'set', output: 'DP-4', path: '/b.mp4' },
+    { cmd: 'stop', output: 'DP-4', path: '' },
+    { cmd: 'set', output: 'HDMI-A-2', path: '/c.mp4' },
+  ]));
+});
