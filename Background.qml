@@ -3,6 +3,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
 import QtQuick.Effects
+import QtQuick.Window
 import QtQuick.Shapes
 import qs.Commons
 import qs.Commons as Commons
@@ -1627,6 +1628,20 @@ Item {
           source: root.imageUrl(panel.dispPath)
           fillMode: panel.scaling === "zoom" ? Image.PreserveAspectCrop : Image.Stretch
           asynchronous: true
+          // Bound what the QML pixmap cache retains: decode at the drawn box,
+          // never below it. The aspect is read once after the first load, so
+          // the cover size is right for every fit (Zoom/Fit need cover,
+          // Stretch the exact box) and for the screen scale; Actual stays
+          // native. Downscaling only, so nothing visible is lost.
+          property real naturalAspect: 0
+          readonly property real deviceScale: (Screen.devicePixelRatio || 1)
+          readonly property bool bounded: panel.scaling !== "actual" && naturalAspect > 0
+          sourceSize.width: bounded ? Math.round(Math.max(parent.width, parent.height * naturalAspect) * deviceScale) : 0
+          sourceSize.height: bounded ? Math.round(Math.max(parent.height, parent.width / naturalAspect) * deviceScale) : 0
+          onStatusChanged: {
+            if (status === Image.Ready && naturalAspect === 0 && implicitHeight > 0)
+              naturalAspect = implicitWidth / implicitHeight
+          }
           cache: true
           smooth: true
           mipmap: true

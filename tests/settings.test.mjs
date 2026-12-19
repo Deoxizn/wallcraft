@@ -632,3 +632,10 @@ test('rapid video sets for one output coalesce to the newest', () => {
     { cmd: 'set', output: 'HDMI-A-2', path: '/c.mp4' },
   ]));
 });
+
+test('the background still decodes at the drawn box, not at full size', () => {
+  const bg = readFileSync(new URL('../Background.qml', import.meta.url), 'utf8');
+  assert.match(bg, /readonly property bool bounded: panel\.scaling !== "actual" && naturalAspect > 0/);
+  assert.match(bg, /sourceSize\.width: bounded \? Math\.round\(Math\.max\(parent\.width, parent\.height \* naturalAspect\) \* deviceScale\) : 0/);
+  assert.match(bg, /sourceSize\.height: bounded \? Math\.round\(Math\.max\(parent\.height, parent\.width \/ naturalAspect\) \* deviceScale\) : 0/);
+});
