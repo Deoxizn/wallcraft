@@ -1638,16 +1638,17 @@ Item {
           readonly property bool bounded: panel.scaling !== "actual" && naturalAspect > 0
           sourceSize.width: bounded ? Math.round(Math.max(parent.width, parent.height * naturalAspect) * deviceScale) : 0
           sourceSize.height: bounded ? Math.round(Math.max(parent.height, parent.width / naturalAspect) * deviceScale) : 0
-          onStatusChanged: {
-            if (status === Image.Ready && naturalAspect === 0 && implicitHeight > 0)
-              naturalAspect = implicitWidth / implicitHeight
-          }
           cache: true
           smooth: true
           mipmap: true
           onStatusChanged: {
-            if (status === Image.Ready) root.noteBaseReady(panel.screenKey)
-            else if (status === Image.Error) root.noteBadImage(panel.dispPath)
+            if (status === Image.Ready) {
+              // Learn the real aspect once, before the bounded decode applies.
+              if (naturalAspect === 0 && implicitHeight > 0) naturalAspect = implicitWidth / implicitHeight
+              root.noteBaseReady(panel.screenKey)
+            } else if (status === Image.Error) {
+              root.noteBadImage(panel.dispPath)
+            }
           }
         }
       }
